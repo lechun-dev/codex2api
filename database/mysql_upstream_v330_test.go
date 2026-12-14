@@ -181,3 +181,55 @@ func TestMySQL330Integration(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// 2026-12-14 coder(lq): Reproduce the old-row upgrade crash before any full settings save can mask nullable MySQL JSON columns.
+func TestMySQL330SchedulerUpgradeIntegration(t *testing.T) {
+	dsn := mysqlTempDatabase(t, mysqlIntelligenceDSN(t))
+	db, err := New("mysql", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := t.Context()
+	if _, err := db.conn.ExecContext(ctx, `INSERT INTO system_settings(id,site_name) VALUES(1,'legacy')`); err != nil {
+		t.Fatal(err)
+	}
+	assertDefaults := func() {
+		t.Helper()
+		settings, err := db.GetSchedulerRuntimeSettings(ctx)
+		if err != nil {
+			t.Fatalf("startup runtime settings with NULL allowlists: %v", err)
+		}
+		if settings == nil || len(settings.CodexPlanModelAllowlists) != 0 || settings.CodexModelAutoSyncMode != "off" {
+			t.Fatalf("unsafe startup defaults: %+v", settings)
+		}
+		if _, rules, err := db.GetSchedulerRoutingSettings(ctx); err != nil || len(rules) != 0 {
+			t.Fatalf("routing defaults: %v %v", rules, err)
+		}
+	}
+	assertDefaults()
+	for _, column := range []string{"codex_plan_model_allowlists", "codex_model_auto_sync_mode"} {
+		if _, err := db.conn.ExecContext(ctx, `ALTER TABLE system_settings DROP COLUMN `+column); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		if err := db.migrateMySQL(ctx); err != nil {
+			t.Fatal(err)
+		}
+		assertDefaults()
+	}
+	if _, err := db.conn.ExecContext(ctx, `UPDATE system_settings SET codex_plan_model_allowlists='{"free":["test-model"]}',codex_model_auto_sync_mode='free' WHERE id=1`); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := db.GetSchedulerRuntimeSettings(ctx)
+	if err != nil || settings == nil || settings.CodexModelAutoSyncMode != "free" || len(settings.CodexPlanModelAllowlists["free"]) != 1 || settings.CodexPlanModelAllowlists["free"][0] != "test-model" {
+		t.Fatalf("existing explicit model policy lost: %+v %v", settings, err)
+	}
+	if _, err := db.conn.ExecContext(ctx, `UPDATE system_settings SET codex_plan_model_allowlists='invalid-json' WHERE id=1`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.GetSchedulerRuntimeSettings(ctx); err == nil {
+		t.Fatal("invalid explicit JSON must still fail closed")
+	}
+}

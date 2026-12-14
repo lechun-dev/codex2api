@@ -2,6 +2,14 @@
 
 日期：2026-12-14；维护人：lq。
 
+## 2026-12-14 发布故障补充
+
+`v3.3.0` 测试站发布后出现 502：账号池初始化调用的独立设置投影 `GetSchedulerRuntimeSettings` 没有对 `codex_plan_model_allowlists` 做 NULL 兜底。MySQL 5.6 的新增 TEXT 列不能使用默认值，旧设置行补列后仍为 NULL；扫描进 Go string 时启动失败，systemd 自动重启，应用端口未监听。
+
+原集成测试先保存整行设置，掩盖了旧行的 NULL 状态；数据库迁移通过不等于完整账号池启动通过。后续补丁在读取侧使用兼容 5.6/8.0 的 COALESCE，不批量回填数据库、不覆盖用户模型策略，并继续拒绝非空非法 JSON。新增 `TestMySQL330SchedulerUpgradeIntegration` 覆盖保存前/补列后/重复迁移的启动设置读取；`TestMySQLAccountStoreStartupIntegration` 覆盖真实 `Store.Init`，均由现有 CI 正则自动执行。
+
+本补丁不会移动已发布的 `v3.3.0` tag。部署脚本目前 `systemctl is-active` 的短暂成功不能证明 HTTP 可用，发布时还需明确提供 HTTP 健康检查并核对启动日志及稳定存活状态。
+
 ## 源码范围
 
 - 固定合入上游 `v3.3.0` 提交 `44e1af67a56fcb0de7aa0f6f0b9d6129e5188049`，不追随上游分支后续提交。

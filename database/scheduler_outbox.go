@@ -39,7 +39,8 @@ func (db *DB) GetSchedulerRoutingSettings(ctx context.Context) (string, map[stri
 func (db *DB) GetSchedulerRuntimeSettings(ctx context.Context) (*SystemSettings, error) {
 	var result SystemSettings
 	var raw string
-	err := db.conn.QueryRowContext(ctx, `SELECT COALESCE(scheduler_engine, ''), codex_plan_model_allowlists, codex_model_auto_sync_mode
+	// 2026-12-14 coder(lq): Upgraded MySQL 5.6 TEXT columns are nullable; startup reads this projection before any full settings save supplies JSON defaults.
+	err := db.conn.QueryRowContext(ctx, `SELECT COALESCE(scheduler_engine, ''), COALESCE(codex_plan_model_allowlists, '{}'), COALESCE(codex_model_auto_sync_mode, 'off')
 		FROM system_settings WHERE id = 1`).Scan(&result.SchedulerEngine, &raw, &result.CodexModelAutoSyncMode)
 	if err == sql.ErrNoRows {
 		return nil, nil

@@ -1,6 +1,6 @@
 # Antigravity integration
 
-> **Status:** OAuth support is integrated and covered by local tests. The Google API Key / Interactions path is **experimental and disabled for ordinary dispatch by default** until its complete request, streaming, tool-call, usage, and error wire contract is verified against a real upstream or an authoritative SDK/protocol sample.
+> **Google API Key inference is experimental and disabled by default.** The adapter has local JSON and streaming tests. Verify the selected model and credentials against Google before sending production traffic. OAuth uses a separate Cloud Code adapter.
 
 ## Overview
 
@@ -11,13 +11,13 @@ Two credential shapes are supported:
 | Credential | Upstream | Authentication | Status |
 | --- | --- | --- | --- |
 | Google OAuth | `cloudcode-pa.googleapis.com/v1internal:*` (with the configured fallback hosts) | `Authorization: Bearer ...` and `x-goog-user-project` | Integrated |
-| Google API Key | `generativelanguage.googleapis.com/v1beta/interactions` | `x-goog-api-key` | Experimental; dispatch disabled by default; real wire contract not yet verified |
+| Google API Key | `generativelanguage.googleapis.com/v1beta/interactions` | `x-goog-api-key` | Opt-in only. Local protocol tests cover JSON and SSE. |
 
 ## Model discovery and defaults
 
 OAuth model availability comes from each account's Google control-plane catalog. The gateway refreshes enabled OAuth accounts' model/quota catalogs every 30 minutes, and retains the last successful catalog when a refresh fails or returns an empty catalog. A model appearing in another account or in a reference project's static list does not grant access to it. Model discovery is not a successful generation test.
 
-When an account has no explicit or synchronized model list, its fallback catalog projects to these public gateway IDs:
+An OAuth account with no explicit or synchronized model list falls back to the following public gateway IDs.
 
 - `gemini-3.8-flash-low`, `gemini-3.8-flash-medium`, `gemini-3.8-flash-high`
 - `gemini-3.7-flash-low`, `gemini-3.7-flash-medium`, `gemini-3.7-flash-high`
@@ -27,7 +27,9 @@ When an account has no explicit or synchronized model list, its fallback catalog
 
 These defaults are compatibility fallbacks, not a statement of current plan entitlements. Argon and Claude are intentionally absent from the fallback. Claude 5.5 Opus/Sonnet low, medium, and high tiers, and the older Claude 4.6 IDs, are published only when their backing models exist in the account catalog. Older Gemini mappings remain available for accounts whose catalogs still contain them; updating the static catalog in another project does not remove those mappings here.
 
-An API Key account can declare its own model list and optional model mapping. Its management `models` endpoint returns the declared list or these defaults without claiming remote verification. Frontend model selectors prefer the account-derived channel catalog over their static fallback.
+API Key accounts have a separate local catalog. The default declarations are `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-3.8-flash` and `gemini-3.5-flash-lite`. A declared base exposes its supported gateway tiers. Declaring a single fixed tier only enables that tier. An explicit alias such as `{"fast":"gemini-3.8-flash-low"}` requires the corresponding target on that account. The gateway translates known legacy Cloud Code IDs in older backups and excludes unsupported entries. An entirely unusable explicit list yields no eligible models.
+
+The management `models` endpoint accepts `auth_kind: "api_key"` for this catalog. Account details keep the editable declarations separate from the projected model IDs. Availability depends on the Google key and project. Check the [Google model list](https://aistudio.google.com/docs/models) and run a capability probe before using a new key.
 
 ### Gemini 4 Argon
 
@@ -50,6 +52,16 @@ As of 2026-10-14, [Google's model availability documentation](https://antigravit
 ### Gemini 4 Neon, Carbon and Hydrogen
 
 The upstream catalog lists one backing per tier (`gemini-4-neon-low|medium|high|xhigh`, `gemini-4-carbon-low|medium|high`, `gemini-4-hydrogen-low|medium|high|xhigh`) and groups them in `groupedModels`. Each tier is published under its own ID, routed to the backing of the same name, and sent with `thinkingConfig.thinkingLevel` set to the tier (`LOW` … `XHIGH`). The level is required: verified 2026-11-20 on an Ultra account, the backing ID alone did not change thinking depth (neon low and xhigh both spent about 2.7k–3.3k thought tokens on the same prompt), while `LOW` versus `XHIGH` spent about 1.7k–2.0k versus 9.3k–9.8k. `/v1/models` and the Codex manifest fold the tiers into `gemini-4-neon`, `gemini-4-carbon` and `gemini-4-hydrogen` (default `high`, 1,048,576-token context). For families with an xhigh tier, `reasoning.effort` `xhigh` selects it; Carbon rejects `xhigh` on the bare alias. Hydrogen's role backings `gemini-4-hydrogen-tiered-high`, `-tiered-xhigh` (the catalog's `tieredModelIds` flash/pro slots) and `gemini-4-hydrogen-sonar` are hidden from public lists, like `gemini-3.8-flash-tiered`.
+
+### Discovering new reasoning tiers
+
+For new Gemini and Claude families, an OAuth account can advertise a group of fixed model IDs before the gateway ships a static entry for that family. The gateway checks `groupedModels[base].supportedThinkingLevels[].thinkingSuffix` against the model IDs actually returned by that account. If the group is absent, both the ID suffix and the display label must agree, for example `-high` and `(High)`. A single account must establish at least two tiers. Internal models, disabled placeholders and models explicitly marked as lacking thinking support do not contribute. A native base ID or conflicting route keeps the original model names available. Built-in translations such as Argon and Flash remain authoritative.
+
+The authenticated `/v1/models` list and the Codex manifest show the base ID with the permitted subset of `low`, `medium`, `high` and `xhigh`. A key restricted to one tier sees that tier only. The default is `high` when permitted, otherwise the first available level in that order. The manifest uses the smallest reported context window across those tiers and omits the window if any eligible backing has no known limit. A declared group does not enable image input on the Responses adapter.
+
+Clients can still request fixed IDs. For a dynamic base, Responses uses `reasoning.effort`, Chat Completions uses `reasoning_effort`, Messages uses `output_config.effort`, and native Gemini uses `generationConfig.thinkingConfig.thinkingLevel`. An unavailable level returns 400. A key restriction on an existing tier returns 403. Gemini requests carry the selected level alongside the fixed model ID. An explicit native Gemini thinking configuration is preserved. The native model list and admin connection tests keep fixed IDs, and system model redirects still apply only to built-in families.
+
+Model details are stored separately from quota measurements in the existing account snapshot. The account page can show a model's display name, context and output limits even when Google reports no remaining fraction. This is shown as unknown. A later quota refresh preserves the model details, and refreshing the catalog preserves the current quota groups and credits. No database schema migration is needed.
 
 ### Model pricing
 
@@ -95,7 +107,7 @@ Choose **API Key** in the add-account dialog and provide:
 - an optional JSON model-mapping object;
 - optional proxy and Antigravity account groups.
 
-API Key accounts use `plan_type=api`, do not require an OAuth project ID, and do not expose OAuth token/quota refresh actions in the admin UI. They remain visible to administration and explicit capability probes while ordinary `/v1/responses` scheduling stays fail-closed unless the operator sets `ANTIGRAVITY_ENABLE_EXPERIMENTAL_INTERACTIONS=true`.
+API Key accounts use `plan_type=api`, do not require an OAuth project ID, and do not expose OAuth token/quota refresh actions in the admin UI. They remain visible to administration and explicit capability probes while ordinary Responses, Chat and Messages scheduling stays disabled unless the operator sets `ANTIGRAVITY_ENABLE_EXPERIMENTAL_INTERACTIONS=true`.
 
 ## Downstream API key channel restriction
 
@@ -115,6 +127,10 @@ The switch is on by default. `0`, `false`, `off`, `none`, and `no` (case-insensi
 
 Cooldown correctness is independent of this switch and always applies: the public and shared wire keys are cooled together (the Gemini-family key is added when the quota bucket is exhausted), a shared wire/family deadline is never shortened by a briefer event on the same account, and cooldowns written by another instance are honoured during selection. Entries whose candidate pool excludes Antigravity accounts (`/v1/responses/compact`, native remote compaction, the `/v1/responses` WebSocket upgrade path) never apply the weighting, even behind an Antigravity key.
 
+When Cloud Code returns HTTP 429 with `ErrorInfo.reason=QUOTA_EXHAUSTED`, the gateway passes that response directly to account selection. The scheduler uses the original reset hint for the model cooldown and can select another eligible account within the configured retry budget. This applies across Cloud Code endpoints serving the same credential.
+
+Cloud Code may wrap one HTTP error in a JSON array. The gateway unwraps that single error and preserves its HTTP status and retry headers. A 429 with a valid `google.rpc.QuotaFailure.violations` entry counts as an explicit quota signal. On its own, it cools the requested model and any aliases sharing its upstream model. A zero limit rules out an immediate retry on the same endpoint. An explicit `ErrorInfo` reason still takes precedence when classifying shared capacity or family quota exhaustion.
+
 ## Per-account scheduling, auto-pause and request-count limits
 
 The Antigravity account editor exposes the same per-account scheduling fields as Codex accounts (score bias, base concurrency, scheduler priority, skip warm tier, keep concurrency on degrade, request-count limit, allowed API keys, tags). They are saved through the shared `PATCH /api/admin/accounts/:id/scheduler` endpoint.
@@ -123,7 +139,9 @@ Antigravity quota is split by model family (Gemini, Claude/GPT, Argon), and each
 
 ## Supported gateway endpoints
 
-Antigravity inference is admitted through `/v1/responses`, `/v1/chat/completions`, and `/v1/messages`; its models are exposed through `/v1/models` and the Codex model manifest. Chat and Messages translate their inbound body into a Responses payload before dispatch, which is exactly what the `v1internal` adapter consumes, so all three transports share one admission gate and one adapter. `/v1/responses/compact` still excludes Antigravity accounts because no compaction adapter exists, and the official Codex executors reject Antigravity credentials before any network request as a provider-boundary safeguard.
+Antigravity inference is admitted through `/v1/responses`, `/v1/chat/completions`, and `/v1/messages`; its models are exposed through `/v1/models` and the Codex model manifest. Chat and Messages translate the request to Responses format. The selected credential determines whether the gateway calls Cloud Code or Gemini Interactions. `/v1/responses/compact` still excludes Antigravity accounts because no compaction adapter exists, and the official Codex executors reject Antigravity credentials before any network request as a provider-boundary safeguard.
+
+For streamed Cloud Code responses, `FINISH_REASON_UNSPECIFIED` and `NONE` are intermediate values. If the stream ends without a terminal candidate, the gateway reports a broken stream. After `STOP` or an output limit, the adapter forwards any pending text deltas and waits up to 500 ms for trailing usage or errors. EOF or `[DONE]` ends this wait immediately. The final event includes the latest reported value of each token counter, including explicit zeros. Repeated snapshots do not increase usage. If the upstream never reports usage, the gateway leaves it absent.
 
 ## Native Gemini API (`/v1beta`)
 
@@ -146,7 +164,7 @@ Requirements and behavior:
 - **Multi-turn tools:** `functionResponse` turns are regrouped for the adapter; leading `inlineData` parts in the same user turn are attached under the matching `functionResponse.parts`.
 - **Thinking:** client-supplied `generationConfig.thinkingConfig` is preserved; when absent, the gateway applies the tier default for the requested public model.
 - **Usage accounting:** both generate methods record upstream token usage, including cached input and thinking. Logged output includes thinking tokens, with reasoning also shown as a subset; native response fields remain unchanged. Streaming usage is read through the final usage frame, even when it follows `finishReason`, and repeated cumulative snapshots are not added together. First-token latency measures the time from upstream dispatch to the first content part (text, thinking, tools, or media), excluding keepalives and usage-only frames. Missing upstream usage is not estimated; historical zero-token logs cannot be reconstructed from those logs alone.
-- **Thought signatures:** missing stubs are injected on outbound `functionCall` parts for every `gemini-*` backing, including models reached through raw catalog pass-through; stale signatures on inbound `functionResponse` parts are stripped to avoid replay failures.
+- **Thought signatures** stay attached to the Gemini function calls that supplied them. When a model turn already has a signed call, subsequent unsigned parallel calls can stay unsigned. The adapter removes stale signatures from function results and uses a compatibility placeholder for missing signatures when no earlier call in that turn supplied one.
 - **countTokens:** OAuth accounts call upstream `/v1internal:countTokens` with the same request normalization as generateContent (minus `project`, `model`, `sessionId`, `toolConfig`, and safety settings). When no account is available or upstream returns 404, the gateway falls back to a local token estimate.
 - **Tool schema cleanup:** MCP-style bare property maps, boolean `required` flags, local `$ref` / `$defs` JSON Pointer inline (including nested pointers, `anyOf` `$ref` branches, sibling overrides, and cycle fallback), orphan `required` entries, union flattening, missing array `items`, and unsupported enums are normalized before upstream dispatch.
 
@@ -179,63 +197,108 @@ Responses function tools are bridged into Gemini `functionDeclarations`. Droppin
 ANTIGRAVITY_FUNCTION_TOOLS_ENABLED=false
 ```
 
-## API Key Interactions request assumption
+### Replaying Gemini tool calls
 
-Production dispatch through this executor requires the explicit process environment opt-in:
+For OAuth accounts, Responses, Chat Completions and Messages can replay an upstream tool signature when the client supplies a stable session identifier or `X-Codex2API-Affinity-Key` and authenticates with a stored API key. Signatures stay in the serving process. They are not exposed in these APIs or persisted in the database. A match requires the same downstream key and session, Cloud Code session, account and credential generation, project, model, tool name, call ID and arguments.
+
+The cache accepts signatures up to 64 KiB each, with limits of 4,096 entries and 8 MiB of signature data per process. Each entry expires after 30 minutes. A restart, a request on another replica, an anonymous request or a missing session may prevent reuse. The existing placeholder remains available when the gateway has no matching signature.
+
+## Cloud Code system instruction delivery
+
+By default the adapter sends the client's system prompt as Gemini
+`systemInstruction` and normalizes known third-party harness identity openers
+(including versioned and versionless Codex / Codex CLI, Claude Code / Claude
+Agent SDK, OpenCode, and OpenMausBot preambles) per system/developer block while
+preserving subsequent instructions, tool declarations, and code-block samples.
+Cloud Code's anti-harness filter can still reject a long agent system
+instruction with a bare `429 RESOURCE_EXHAUSTED` (no error reason, quota violation or retry hint),
+even when the account still has full quota. The same text is accepted when it
+travels as the first user turn instead.
+
+Operators can opt into that placement per process:
+
+```bash
+ANTIGRAVITY_SYSTEM_INSTRUCTION_MODE=user
+```
+
+| value | behaviour |
+|---|---|
+| `system` (default) | keep `systemInstruction`; normalize known third-party identity openers |
+| `user` | move the system prompt to the first user turn and rewrite known identity openers |
+
+Tradeoffs when enabled: the instruction loses system-level priority, the
+upstream prompt-cache prefix changes, and the identity sentences are replaced
+with a neutral one. Leave it at `system` unless the deployment actually hits the
+bare 429 on harness requests. Usage logs and sanitized console logs retain
+Google RPC `error.status`, `ErrorInfo.reason` (or `no_error_info` for bare
+429s), `RetryInfo.retryDelay`, resolved wire model, and cooldown scope so
+operators can distinguish bare anti-harness 429s from real `QUOTA_EXHAUSTED`,
+`RATE_LIMIT_EXCEEDED`, or `MODEL_CAPACITY_EXHAUSTED` responses.
+
+Some refusals are triggered by a single sentence rather than by the prompt as a
+whole, and breaking its words with a zero-width space does not help. The
+adapter rewrites known sentences in every system/developer block before
+dispatch, keeping their meaning and leaving code-block samples alone:
+
+| client | refused sentence | sent instead |
+|---|---|---|
+| DSH (`app:web-surface`) | `The browser provides no implicit DOM, route, or screenshot context.` | `The page provides no implicit markup, route, or capture context.` |
+
+Because such a refusal follows the request content, every account answers it
+the same way. Once two distinct accounts return the bare 429 for the same
+request, the gateway stops rotating, adds no cooldown or health penalty to the
+second account, and returns a 429 whose message says no quota signal was
+present. A bare 429 on a single account still fails over normally.
+
+## Gemini Interactions with an API Key
+
+Set the following variable in the server environment and restart the service to enable ordinary traffic and model discovery.
 
 ```bash
 ANTIGRAVITY_ENABLE_EXPERIMENTAL_INTERACTIONS=true
 ```
 
-Without that setting, API-key accounts are excluded from scheduling and model discovery. Explicit admin capability probes still work so an operator can test a key without silently enabling customer traffic.
+The explicit admin capability probe works while this switch is off. Probe and connection tests can consume Google quota. The native Gemini `/v1beta/models` endpoints only expose models with an eligible OAuth account.
 
-The current experimental executor sends:
+The adapter follows the [Google Interactions API](https://aistudio.google.com/api-reference/interactions-api/create-interaction) and uses the stateless request and usage conventions in [OpenCode's Google Interactions adapter](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/ai/src/protocols/google-interactions.ts). A Responses request with `model: "gemini-3.8-flash-low"` and `input: "Hello"` produces the following upstream request when thought summaries are disabled.
 
 ```http
 POST https://generativelanguage.googleapis.com/v1beta/interactions
 Content-Type: application/json
-Accept: application/json | text/event-stream
+Accept: application/json
 x-goog-api-key: <google-api-key>
-```
 
-It currently preserves the OpenAI Responses-style request body and injects:
-
-```json
 {
-  "model": "gemini-*",
-  "agent": "antigravity-preview-05-2026",
-  "stream": true
+  "model": "gemini-3.8-flash",
+  "input": [{"type":"user_input","content":[{"type":"text","text":"Hello"}]}],
+  "generation_config": {"thinking_level":"low","thinking_summaries":"none"},
+  "store": false,
+  "stream": false
 }
 ```
 
-Unit tests use an `httptest` endpoint override and verify that Codex2API constructs this endpoint, header set, and payload. They do **not** prove that Google accepts this body or returns OpenAI Responses-compatible JSON/SSE.
+- The gateway sends only translated fields. Client-supplied `agent`, Google continuation IDs, credentials and metadata stay out of the payload. The API key stays in the header and redirects are rejected.
+- Initial instructions become `system_instruction`. User and model turns, reasoning summaries, function calls and results retain their order. The adapter accepts inline base64 images, audio, video and supported documents. Remote URLs, hosted tools, unmatched tool results and incompatible mid-turn system instructions return HTTP 400.
+- Responses can set `max_output_tokens`, `temperature`, `top_p`, `seed`, stop sequences, function selection and JSON output schemas. Chat and Messages retain their corresponding controls where the translation supports them. A client-supplied `reasoning.summary: "none"` opts out of the channel's thought summaries.
+- For tools, replay the full exchange or supply `previous_response_id` with the tool results on Responses. Local expansion requires a stored downstream key, an eligible response-cache write and a completed tool call. Explicit `store: false` disables that local write. The upstream always uses `store: false`. The process can replay a signed function call only when the downstream owner, stable session, first user turn, credential, model, call ID, name and arguments match. A cache miss omits the signature.
+- [Streaming](https://aistudio.google.com/docs/streaming) uses `stream: true` and `Accept: text/event-stream`. The adapter translates step events into one Responses lifecycle. Chat and Messages consume this stream even for a non-streaming client. An interrupted stream without a safe checkpoint fails. A required continuation sends the original request with the Google-issued token. The gateway stops on repeated tokens, unfinished tool calls or after 16 follow-up requests.
+- The logical request counts input and cache reads from the first segment and sums generated and thinking tokens across segments. Repeated snapshots within a segment replace previous counters. The upstream may bill prompt tokens again. Weekly model request limits use the actual Gemini model ID and one request identity across continuations. Existing limits for Cloud Code IDs such as `gemini-pro-agent` should be reviewed before enabling API Key traffic.
 
-An opt-in production-executor integration test is available:
+### Live verification
+
+With `ANTIGRAVITY_INTERACTIONS_TEST_API_KEY` provided through the test process environment, run the following opt-in smoke test. It sends a short prompt and can incur charges.
 
 ```bash
-ANTIGRAVITY_INTERACTIONS_TEST_API_KEY='...' go test ./proxy -run TestAntigravityInteractionsRealUpstream -v
+ANTIGRAVITY_INTERACTIONS_TEST_STREAM=true go test ./proxy -run '^TestAntigravityInteractionsRealUpstream$' -count=1 -v
 ```
 
-Optional safe controls are `ANTIGRAVITY_INTERACTIONS_TEST_MODEL`, `ANTIGRAVITY_INTERACTIONS_TEST_INPUT` (maximum 512 bytes), and `ANTIGRAVITY_INTERACTIONS_TEST_STREAM=true` for the separately gated SSE subtest. The test skips with an explicit message when the key is absent, never prints the key, caps/redacts failure diagnostics, checks the actual status and content type, and parses the native JSON/SSE envelope without assuming OpenAI compatibility. A successful real-upstream run is required before production certification. A local skip is not a pass and does not remove this experimental warning.
-
-Before production use, verify at least:
-
-- whether `input` uses OpenAI Responses semantics;
-- whether `agent` belongs in the body, a header, or a query parameter;
-- whether streaming requires `alt=sse` or another parameter;
-- JSON and SSE event envelopes;
-- usage/token fields;
-- function/tool call request and response shapes;
-- error envelopes and retry semantics;
-- accepted model IDs for `/v1beta/interactions`.
-
-Until that verification exists, keep the default disabled policy for production traffic. Enabling the environment flag is an explicit acceptance of the incomplete wire adapter and its compatibility risk.
+The JSON subtest runs with the test key. The streaming subtest additionally requires the stream flag. The default model is `gemini-3.5-flash-lite`. Override it with `ANTIGRAVITY_INTERACTIONS_TEST_MODEL` and optionally change the prompt with `ANTIGRAVITY_INTERACTIONS_TEST_INPUT` (up to 512 bytes). The test checks the converted text, terminal status and usage. A skipped test provides no live evidence. Check multi-turn tools, error handling and quota counters separately before production deployment.
 
 ## Security and service-risk notes
 
 - Credentials are persisted by the gateway. In the current account credential design, a Google API Key is stored in plaintext in the database credential payload. Protect database backups, admin access, logs, and host filesystem permissions; restrict the key at Google Cloud and rotate it regularly.
 - Do not paste production credentials into a demo or untrusted deployment.
-- Use of Google services must comply with the applicable Google terms, product policies, quotas, and account restrictions. Automated or unsupported access can result in throttling, suspension, or account loss.
+- Review the [Google Antigravity FAQ](https://antigravity.google/docs/faq/) before deploying. Google prohibits using Antigravity credentials outside its official runtime, using that runtime as a raw model proxy and pooling individual entitlements across users. Unsupported use can lead to suspended access. The [Google AI Ultra pilot for eligible apps](https://aistudio.google.com/docs/google-ai-plan-in-other-apps) has separate credentials and quotas and excludes unlisted proxies.
 - Preview models and estimated prices may change. Confirm current Google pricing before using the values for billing or customer charging.
 - Credential exports contain live OAuth tokens/client secrets or a plaintext Google API Key. The admin-only export route uses attachment responses with `Cache-Control: no-store`, `Pragma: no-cache`, and `X-Content-Type-Options: nosniff`; browsers, reverse proxies, backups, and operators must still treat the downloaded JSON/ZIP as a high-value secret. Delete or encrypt it after use.
 - Duplicate checks for manual add/import are serialized inside one process, but the database does not yet enforce a cross-replica uniqueness constraint for every OAuth/API-key credential family. Multiple gateway replicas sharing one database can therefore race if operators submit the same new credential concurrently. Serialize credential creation through one administrative replica (or otherwise avoid concurrent duplicate submissions) and audit/merge duplicates before enabling multi-replica writes.
@@ -250,10 +313,10 @@ OAuth documents include the access/refresh/ID tokens, project, OAuth client sele
 
 - `GET /api/admin/accounts/:id/antigravity/state` is read-only and never calls Google. It returns credential kind, catalog source/verification, identity/project status, sanitized permissions/quota, generation-fenced capability observations, timestamps, and warnings.
 - `POST /api/admin/accounts/:id/antigravity/sync` refreshes the Google identity/control plane for OAuth accounts. For API-key accounts it only persists the declared/default local catalog with `verified: false`; it does not fabricate remote catalog, quota, permission, project, or Interactions verification.
-- `POST /api/admin/accounts/:id/antigravity/capabilities/probe` performs one bounded non-stream request against the first configured/default model with a one-token output limit. This explicit action consumes a small amount of generation quota. Only a successful HTTP/JSON response persists `verified: true`; transport, status, content-type, or envelope failures remain unverified. State reads and sync never silently run it.
-- `GET /api/admin/accounts/:id/test?model=<published-id>` is the shared connection test, now wired for Antigravity. It sends the configured test prompt through the same Cloud Code executor as live dispatch (endpoint fallback, 429/503 quota mapping, one refresh-and-retry on 401 for OAuth accounts) and streams `test_start` / `content` / `test_complete` or `error` SSE events, so the account page's "Test connection" button shows the model's actual reply. The model must be one of the account's published IDs; without `model` it prefers the global test model, then the cheapest `*-flash-*-low` tier. A success clears cooldown/error state; 429/503 record a per-model cooldown instead of marking the account failed. Batch and recycle-bin tests use the same path.
+- `POST /api/admin/accounts/:id/antigravity/capabilities/probe` performs one bounded non-stream request against the first configured/default model with a one-token output limit. This explicit action consumes a small amount of generation quota. An API Key probe requires a completed response with nonempty text. Truncation at the one-token limit, a continuation request or a malformed response leaves the key unverified. The probe never follows continuation tokens. State reads and sync never silently run it.
+- `GET /api/admin/accounts/:id/test?model=<published-id>` is the shared connection test, now wired for Antigravity. It sends the configured test prompt through the credential’s generation adapter (OAuth refresh on 401 applies only to Cloud Code) and streams `test_start` / `content` / `test_complete` or `error` SSE events, so the account page's "Test connection" button shows the model's actual reply. The model must be one of the account's published IDs; without `model` it prefers the global test model, then the cheapest `*-flash-*-low` tier. A success clears cooldown/error state; 429/503 record a per-model cooldown instead of marking the account failed. Batch and recycle-bin tests use the same path.
 - `GET/PUT /api/admin/settings/channel-tests` stores per-channel connection-test defaults for Antigravity and Claude (`{"antigravity":{"test_model","test_content","test_concurrency"},"claude":{...}}`, persisted in `system_settings.channel_test_config`). `test_concurrency` (0~200, 0 = global) is applied to batch tests whose accounts all belong to that channel; mixed batches keep the global concurrency. The model must be in the tested account's catalog or automatic selection is used; empty content falls back to the global test content. The response also carries `model_choices` (union of the pool's catalogs) and `default_test_content` for the settings page. Grok and Codex keep using the global `test_model` / `test_content`.
-- `GET/PUT /api/admin/settings/antigravity` stores channel settings in `system_settings.antigravity_config`. `model_redirects` maps a bare logical model to one of its own fixed tiers (`{"gemini-3.8-flash":"gemini-3.8-flash-high"}`); a request that names the bare model without `reasoning.effort` then runs as that tier on every entry point (Responses fold, Chat Completions, Messages, API-key Interactions). `redirect_overrides_effort` makes the redirect win even when the request carries an explicit effort. Suffixed tier IDs are never redirected, and the response lists `choices` (each logical model with its default level and tier IDs) for the settings page. `expose_thoughts` (default `false`, settings page "Thinking output") forwards Gemini thinking on OAuth accounts: the converted Cloud Code request carries `includeThoughts: true` for both the `thinkingLevel` (3.8) and `thinkingBudget` tiers, and `thought` parts become a leading `reasoning` output item with `summary_text` (streamed as `response.reasoning_summary_text.delta`), which Chat Completions exposes as `reasoning_content` and Messages as a `thinking` block. A `/v1/responses` request with `reasoning.summary: "none"` opts out (Chat Completions has no such field; its translation always asks for `summary: "auto"`). The reasoning item carries no `encrypted_content`; replayed reasoning items are dropped before the next upstream call, so tool calls keep using the stub thought signature. Cloud Code's `streamGenerateContent` rarely emits thought text even with `includeThoughts` (verified 2026-10-03: thought tokens are counted but the summary is almost never streamed) while `generateContent` always returns it, so non-streaming Chat Completions and Messages requests switch to `generateContent` and replay the answer as one SSE event (no first-token timeout applies); streaming requests keep upstream streaming and usually get no reasoning. The native `/v1beta` path already passes `thought` parts through and only gains `includeThoughts` on the injected `thinkingLevel` config. API-key Interactions are unaffected.
+- `GET/PUT /api/admin/settings/antigravity` stores channel settings in `system_settings.antigravity_config`. `model_redirects` maps a bare logical model to one of its own fixed tiers (`{"gemini-3.8-flash":"gemini-3.8-flash-high"}`); a request that names the bare model without `reasoning.effort` then runs as that tier on every entry point (Responses fold, Chat Completions, Messages, API-key Interactions). `redirect_overrides_effort` makes the redirect win even when the request carries an explicit effort. Suffixed tier IDs are never redirected, and the response lists `choices` (each logical model with its default level and tier IDs) for the settings page. `expose_thoughts` (default `false`, settings page "Thinking output") forwards Gemini thinking on OAuth accounts: the converted Cloud Code request carries `includeThoughts: true` for both the `thinkingLevel` (3.8) and `thinkingBudget` tiers, and `thought` parts become a leading `reasoning` output item with `summary_text` (streamed as `response.reasoning_summary_text.delta`), which Chat Completions exposes as `reasoning_content` and Messages as a `thinking` block. A `/v1/responses` request with `reasoning.summary: "none"` opts out (Chat Completions has no such field; its translation always asks for `summary: "auto"`). The reasoning item carries no `encrypted_content`. The gateway drops replayed reasoning items and handles [tool signatures](#replaying-gemini-tool-calls) separately. Cloud Code's `streamGenerateContent` rarely emits thought text even with `includeThoughts` (verified 2026-10-03: thought tokens are counted but the summary is almost never streamed) while `generateContent` always returns it, so non-streaming Chat Completions and Messages requests switch to `generateContent` and replay the answer as one SSE event (no first-token timeout applies); streaming requests keep upstream streaming and usually get no reasoning. The native `/v1beta` path already passes `thought` parts through and only gains `includeThoughts` on the injected `thinkingLevel` config. API Key requests use the same channel switch to set `generation_config.thinking_summaries` to `auto` or `none`.
 
 ## Relevant admin endpoints
 

@@ -2,6 +2,8 @@ package admin
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -258,5 +260,141 @@ func TestKiroAccountPageFiltersByAuthKindAndPlan(t *testing.T) {
 	// 「已隔离」标签按健康档计数，点进去的 health_tier=banned 筛选才不会是空的。
 	if summary.HealthBanned != 1 || !accountListItemMatches(quarantined, accountPageQuery{HealthTier: "banned"}, database.UpstreamChannelKiro) {
 		t.Fatalf("health_banned = %d", summary.HealthBanned)
+	}
+}
+
+// makeKiroTestJWT 构造一个 payload 任意、签名占位的 JWT（仅测试用）
+func makeKiroTestJWT(claims map[string]interface{}) string {
+	payload, _ := json.Marshal(claims)
+	return "header." + base64.RawURLEncoding.EncodeToString(payload) + ".signature"
+}
+
+func TestResolveKiroEmail(t *testing.T) {
+	jwt := makeKiroTestJWT(map[string]interface{}{"email": "jwt@example.com"})
+	errUpstream := errors.New("upstream down")
+
+	cases := []struct {
+		name     string
+		item     kiroImportCredential
+		usage    *auth.KiroUsageSnapshot
+		usageErr error
+		want     string
+	}{
+		{
+			name:     "已提供 email 不覆盖",
+			item:     kiroImportCredential{Email: "keep@x.com", IdToken: jwt},
+			usageErr: errUpstream,
+			want:     "keep@x.com",
+		},
+		{
+			name:  "usage 邮箱优先于 idToken",
+			item:  kiroImportCredential{IdToken: jwt},
+			usage: &auth.KiroUsageSnapshot{Email: "usage@x.com"},
+			want:  "usage@x.com",
+		},
+		{
+			name:     "额度查询失败走 idToken",
+			item:     kiroImportCredential{IdToken: jwt},
+			usageErr: errUpstream,
+			want:     "jwt@example.com",
+		},
+		{
+			name:  "usage 邮箱为空时走 idToken",
+			item:  kiroImportCredential{IdToken: jwt},
+			usage: &auth.KiroUsageSnapshot{},
+			want:  "jwt@example.com",
+		},
+		{
+			name:     "两路皆空返回空串",
+			item:     kiroImportCredential{},
+			usageErr: errUpstream,
+			want:     "",
+		},
+		{
+			name:  "usage 为 nil 且无 idToken",
+			item:  kiroImportCredential{},
+			usage: nil,
+			want:  "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := resolveKiroEmail(tc.item, tc.usage, tc.usageErr); got != tc.want {
+				t.Fatalf("resolveKiroEmail() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// RT 是每次登录新签发的会话凭据：同一账号先导入、后登录时 RT 必然不同，判重必须能按邮箱命中。
+func TestFindDuplicateKiroAccountInRows(t *testing.T) {
+	rows := []*database.AccountRow{
+		{ID: 1, Credentials: map[string]interface{}{"refresh_token": "rt-1", "email": "a@example.com"}},
+		{ID: 2, Credentials: map[string]interface{}{"refresh_token": "rt-2", "email": "TsinHzl@iCloud.com"}},
+		{ID: 3, Credentials: map[string]interface{}{"api_key": "ksk_3"}},
+		{ID: 4, Credentials: map[string]interface{}{"refresh_token": "rt-4", "email": "tsinhzl@icloud.com"}},
+	}
+	cases := []struct {
+		name, refreshToken, apiKey, email string
+		wantID                            int64
+		wantKind                          string
+	}{
+		{name: "登录换发新 RT 但邮箱相同，命中导入的既有账号", refreshToken: "rt-login", email: "tsinhzl@icloud.com", wantID: 2, wantKind: "邮箱"},
+		{name: "同一 RT 按凭据命中", refreshToken: "rt-2", wantID: 2, wantKind: "凭据"},
+		{name: "同一 apiKey 按凭据命中", apiKey: "ksk_3", wantID: 3, wantKind: "凭据"},
+		{name: "RT 与邮箱都不同则放行", refreshToken: "rt-login", email: "new@example.com"},
+		{name: "解析不到邮箱时只能靠 RT，新 RT 放行", refreshToken: "rt-login"},
+		{name: "库中已有同邮箱重复时凭据命中优先，提示指向原样凭据那条", refreshToken: "rt-4", email: "tsinhzl@icloud.com", wantID: 4, wantKind: "凭据"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			id, kind := findDuplicateKiroAccountInRows(rows, tc.refreshToken, tc.apiKey, tc.email)
+			if id != tc.wantID || kind != tc.wantKind {
+				t.Fatalf("findDuplicateKiroAccountInRows() = (%d, %q), want (%d, %q)", id, kind, tc.wantID, tc.wantKind)
+			}
+		})
+	}
+}
+
+// 导入解析需要读取 idToken / id_token 两种命名，
+// 否则 CodeRabbit 指出的「导入链路 idToken 兜底失效」仍会残留。
+func TestParseKiroImportReadsIdToken(t *testing.T) {
+	cases := []struct {
+		name string
+		json string
+		want string
+	}{
+		{
+			name: "camelCase idToken",
+			json: `{"refreshToken":"rt","idToken":"jwt-camel"}`,
+			want: "jwt-camel",
+		},
+		{
+			name: "OAuth2 snake_case id_token",
+			json: `{"refresh_token":"rt","id_token":"jwt-snake"}`,
+			want: "jwt-snake",
+		},
+		{
+			name: "嵌套在 credentials 内",
+			json: `{"credentials":{"refreshToken":"rt","idToken":"jwt-nested"}}`,
+			want: "jwt-nested",
+		},
+		{
+			name: "缺失时为空",
+			json: `{"refreshToken":"rt"}`,
+			want: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			items, err := parseKiroImport(tc.json)
+			if err != nil || len(items) != 1 {
+				t.Fatalf("parseKiroImport: err=%v items=%+v", err, items)
+			}
+			if got := items[0].IdToken; got != tc.want {
+				t.Fatalf("IdToken = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

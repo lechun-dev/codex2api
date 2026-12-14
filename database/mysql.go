@@ -22,6 +22,15 @@ const (
 )
 
 var mysql56SystemSettingsColumns = []mysqlColumnDefinition{
+	// 2026-12-14 coder(lq): MySQL 5.6 rejects TEXT defaults; settings readers supply the JSON fallbacks.
+	{table: "system_settings", name: "claude_oauth_keepalive_enabled", def: "TINYINT(1) NOT NULL DEFAULT 0"},
+	{table: "system_settings", name: "codex_plan_model_allowlists", def: "TEXT NULL"},
+	{table: "system_settings", name: "codex_model_auto_sync_mode", def: "VARCHAR(16) NOT NULL DEFAULT 'off'"},
+	{table: "system_settings", name: "upstream_header_overrides", def: "TEXT NULL"},
+	{table: "system_settings", name: "persistent_settings", def: "TEXT NULL"},
+	{table: "system_settings", name: "codex_images_native_enabled", def: "TINYINT(1) NOT NULL DEFAULT 0"},
+	{table: "system_settings", name: "disable_chat_completions", def: "TINYINT(1) NOT NULL DEFAULT 0"},
+	{table: "system_settings", name: "auto_reset_credits_on_5h_exhaustion_enabled", def: "TINYINT(1) NOT NULL DEFAULT 0"},
 	// 2026-11-23 coder(lq): Keep upstream settings available on fresh and upgraded MySQL 5.6/8.0 schemas; JSON defaults stay in Go.
 	{table: "system_settings", name: "kiro_config", def: "TEXT NULL"},
 	{table: "system_settings", name: "background_quiet_hours", def: "TEXT NULL"},
@@ -600,6 +609,21 @@ func (db *DB) migrateMySQL(ctx context.Context) error {
 		{"proxies", "test_latency_ms", "INT DEFAULT 0"},
 		{"proxies", "test_status", "VARCHAR(20) NOT NULL DEFAULT 'untested'"},
 	}
+	// 2026-12-14 coder(lq): Apply v3.3.0 log fields on fresh and upgraded schemas through the same idempotent path.
+	for _, name := range []string{"upstream_connect_ms", "upstream_sent_ms", "upstream_header_ms", "upstream_first_token_ms"} {
+		columns = append(columns, mysqlColumnDefinition{"usage_logs", name, "INT NOT NULL DEFAULT 0"})
+	}
+	for _, name := range []string{"image_sent_model", "image_driver_model", "image_reported_model", "imagegen_request_id"} {
+		columns = append(columns, mysqlColumnDefinition{"usage_logs", name, "VARCHAR(200) NULL"})
+	}
+	columns = append(columns, mysqlColumnDefinition{"usage_logs", "codex_subscription", "TINYINT(1) NOT NULL DEFAULT 0"})
+	if _, err := db.conn.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS api_key_scope_unaudited_usage (
+        id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, api_key_id BIGINT NOT NULL, account_id BIGINT NOT NULL,
+        created_at DATETIME(6) NOT NULL, total_tokens BIGINT NOT NULL, user_billed DOUBLE NOT NULL,
+        INDEX idx_scope_unaudited_key_time(api_key_id, created_at), INDEX idx_scope_unaudited_time(created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8 COLLATE=utf8_general_ci`); err != nil {
+		return err
+	}
 	columns = append(columns, mysql56AccountGroupColumns...)
 	columns = append(columns, mysql56SystemSettingsColumns...)
 	columns = append(columns, mysql56PromptFilterLogColumns...)
@@ -844,6 +868,14 @@ func promptFilterLogsMySQLDDL() string {
 // 运行时再由读取逻辑做 COALESCE/兜底。
 func systemSettingsMySQLDDL() string {
 	return `CREATE TABLE IF NOT EXISTS system_settings (
+        claude_oauth_keepalive_enabled TINYINT(1) NOT NULL DEFAULT 0,
+        codex_plan_model_allowlists TEXT NULL,
+        codex_model_auto_sync_mode VARCHAR(16) NOT NULL DEFAULT 'off',
+        upstream_header_overrides TEXT NULL,
+        persistent_settings TEXT NULL,
+        codex_images_native_enabled TINYINT(1) NOT NULL DEFAULT 0,
+        disable_chat_completions TINYINT(1) NOT NULL DEFAULT 0,
+        auto_reset_credits_on_5h_exhaustion_enabled TINYINT(1) NOT NULL DEFAULT 0,
 		kiro_config TEXT NULL,
 		background_quiet_hours TEXT NULL,
 		output_guard_enabled TINYINT(1) DEFAULT 0,
@@ -1129,86 +1161,7 @@ func (db *DB) getTrafficSnapshotMySQL(ctx context.Context) (*TrafficSnapshot, er
 }
 
 func (db *DB) getChartAggregationMySQL(ctx context.Context, start, end time.Time, bucketMinutes int, channel string) (*ChartAggregation, error) {
-	if bucketMinutes < 1 {
-		bucketMinutes = 5
-	}
-	result := &ChartAggregation{}
-	startArg, endArg := db.timeRangeArgs(start, end)
-	channelClause := ""
-	if channel != "" {
-		channelClause = " AND channel = ?"
-	}
-
-	timelineQuery := `
-	SELECT
-		CONCAT(DATE_FORMAT(FROM_UNIXTIME(FLOOR(UNIX_TIMESTAMP(created_at) / (? * 60)) * (? * 60)), '%Y-%m-%dT%H:%i:%s'), 'Z') AS bucket,
-		COUNT(*)                              AS requests,
-		COALESCE(AVG(duration_ms), 0)         AS avg_latency,
-		COALESCE(SUM(input_tokens), 0)        AS input_tokens,
-		COALESCE(SUM(output_tokens), 0)       AS output_tokens,
-		COALESCE(SUM(reasoning_tokens), 0)    AS reasoning_tokens,
-		COALESCE(SUM(cached_tokens), 0)       AS cached_tokens,
-		COALESCE(SUM(CASE WHEN status_code >= 400 AND status_code < 500 THEN 1 ELSE 0 END), 0) AS errors_4xx,
-		COALESCE(SUM(CASE WHEN status_code >= 500 AND status_code < 600 THEN 1 ELSE 0 END), 0) AS errors_5xx
-	FROM usage_logs
-	WHERE created_at >= ? AND created_at <= ?
-		  AND status_code <> 499` + channelClause + `
-		GROUP BY bucket
-		ORDER BY bucket`
-	timelineArgs := []interface{}{bucketMinutes, bucketMinutes, startArg, endArg}
-	if channel != "" {
-		timelineArgs = append(timelineArgs, channel)
-	}
-	rows, err := db.conn.QueryContext(ctx, timelineQuery, timelineArgs...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var p ChartTimelinePoint
-		if err := rows.Scan(&p.Bucket, &p.Requests, &p.AvgLatency, &p.InputTokens, &p.OutputTokens, &p.ReasoningTokens, &p.CachedTokens, &p.Errors4xx, &p.Errors5xx); err != nil {
-			return nil, err
-		}
-		result.Timeline = append(result.Timeline, p)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if result.Timeline == nil {
-		result.Timeline = []ChartTimelinePoint{}
-	}
-
-	modelQuery := `
-			SELECT COALESCE(model, 'unknown'), COUNT(*) AS requests
-			FROM usage_logs
-			WHERE created_at >= ? AND created_at <= ?
-			  AND status_code <> 499` + channelClause + `
-			GROUP BY model
-			ORDER BY requests DESC
-			LIMIT 10`
-	modelArgs := []interface{}{startArg, endArg}
-	if channel != "" {
-		modelArgs = append(modelArgs, channel)
-	}
-	modelRows, err := db.conn.QueryContext(ctx, modelQuery, modelArgs...)
-	if err != nil {
-		return nil, err
-	}
-	defer modelRows.Close()
-	for modelRows.Next() {
-		var p ChartModelPoint
-		if err := modelRows.Scan(&p.Model, &p.Requests); err != nil {
-			return nil, err
-		}
-		result.Models = append(result.Models, p)
-	}
-	if err := modelRows.Err(); err != nil {
-		return nil, err
-	}
-	if result.Models == nil {
-		result.Models = []ChartModelPoint{}
-	}
-	return result, nil
+	return db.GetChartAggregationFiltered(ctx, start, end, bucketMinutes, channel, UsageLogFilter{})
 }
 
 func (db *DB) getAccountEventTrendMySQL(ctx context.Context, start, end time.Time, bucketMinutes int) ([]AccountEventPoint, error) {

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"time"
 )
 
 // KeyUsageAccountPermissions represents the global policy (key 0) or a
@@ -16,21 +17,24 @@ type KeyUsageAccountPermissions struct {
 
 // KeyUsageAccountAccess is a credential-free projection for portal authorization.
 type KeyUsageAccountAccess struct {
-	ID               int64
-	Name             string
-	Email            string
-	UpstreamType     string
-	PlanType         string
-	AllowedAPIKeyIDs []int64
+	ID                             int64
+	Name                           string
+	CreatedAt, UpdatedAt           time.Time
+	Email                          string
+	Platform, Type                 string
+	UserID, WorkspaceID, AccountID string
+	HasRefreshToken                bool
+	UpstreamType                   string
+	PlanType                       string
+	AllowedAPIKeyIDs               []int64
 }
 
 func (db *DB) ListKeyUsageAccountAccess(ctx context.Context) (map[int64]KeyUsageAccountAccess, error) {
-	query := `SELECT id, name, COALESCE(credentials->>'email', ''), COALESCE(credentials->>'upstream_type', ''), COALESCE(credentials->>'plan_type', ''), COALESCE(credentials->'allowed_api_key_ids', '[]'::jsonb)::text FROM accounts WHERE status <> 'deleted' AND COALESCE(error_message, '') <> 'deleted'`
+	query := `SELECT id, name, created_at, updated_at, COALESCE(platform, ''), COALESCE(type, ''), COALESCE(credentials->>'user_id', ''), COALESCE(credentials->>'workspace_id', ''), COALESCE(credentials->>'account_id', ''), COALESCE(credentials->>'refresh_token', '') <> '', COALESCE(credentials->>'email', ''), COALESCE(credentials->>'upstream_type', ''), COALESCE(credentials->>'plan_type', ''), COALESCE(credentials->'allowed_api_key_ids', '[]'::jsonb)::text FROM accounts WHERE status <> 'deleted' AND COALESCE(error_message, '') <> 'deleted'`
 	if db.isMySQL() {
-		// 2026-11-23 coder(lq): Parse the credential document only in Go; expose the same allowlisted portal fields without 5.7 JSON functions.
-		query = `SELECT id, name, credentials FROM accounts WHERE status <> 'deleted' AND COALESCE(error_message, '') <> 'deleted'`
+		query = `SELECT id, name, created_at, updated_at, COALESCE(platform, ''), COALESCE(type, ''), credentials FROM accounts WHERE status <> 'deleted' AND COALESCE(error_message, '') <> 'deleted'`
 	} else if db.isSQLite() {
-		query = `SELECT id, name, COALESCE(json_extract(credentials, '$.email'), ''), COALESCE(json_extract(credentials, '$.upstream_type'), ''), COALESCE(json_extract(credentials, '$.plan_type'), ''), COALESCE(json_extract(credentials, '$.allowed_api_key_ids'), '[]') FROM accounts WHERE status <> 'deleted' AND COALESCE(error_message, '') <> 'deleted'`
+		query = `SELECT id, name, created_at, updated_at, COALESCE(platform, ''), COALESCE(type, ''), COALESCE(json_extract(credentials, '$.user_id'), ''), COALESCE(json_extract(credentials, '$.workspace_id'), ''), COALESCE(json_extract(credentials, '$.account_id'), ''), COALESCE(json_extract(credentials, '$.refresh_token'), '') <> '', COALESCE(json_extract(credentials, '$.email'), ''), COALESCE(json_extract(credentials, '$.upstream_type'), ''), COALESCE(json_extract(credentials, '$.plan_type'), ''), COALESCE(json_extract(credentials, '$.allowed_api_key_ids'), '[]') FROM accounts WHERE status <> 'deleted' AND COALESCE(error_message, '') <> 'deleted'`
 	}
 	rows, err := db.conn.QueryContext(ctx, query)
 	if err != nil {
@@ -41,15 +45,27 @@ func (db *DB) ListKeyUsageAccountAccess(ctx context.Context) (map[int64]KeyUsage
 	for rows.Next() {
 		var item KeyUsageAccountAccess
 		if db.isMySQL() {
-			var raw any
-			if err := rows.Scan(&item.ID, &item.Name, &raw); err != nil {
+			var raw, createdRaw, updatedRaw any
+			if err := rows.Scan(&item.ID, &item.Name, &createdRaw, &updatedRaw, &item.Platform, &item.Type, &raw); err != nil {
 				return nil, err
 			}
 			// 2026-11-23 coder(lq): Invalid TEXT credentials must fail closed, not silently erase an account's API-key allowlist.
 			if !json.Valid(bytesFromDBValue(raw)) {
 				return nil, errors.New("invalid account credentials for portal authorization")
 			}
+			item.CreatedAt, err = parseDBTimeValue(createdRaw)
+			if err != nil {
+				return nil, err
+			}
+			item.UpdatedAt, err = parseDBTimeValue(updatedRaw)
+			if err != nil {
+				return nil, err
+			}
 			creds := decodeCredentials(raw)
+			item.UserID = projectionStringValue(creds["user_id"])
+			item.WorkspaceID = projectionStringValue(creds["workspace_id"])
+			item.AccountID = projectionStringValue(creds["account_id"])
+			item.HasRefreshToken = projectionCredentialConfigured(creds["refresh_token"])
 			item.Email = projectionStringValue(creds["email"])
 			item.UpstreamType = projectionStringValue(creds["upstream_type"])
 			item.PlanType = projectionStringValue(creds["plan_type"])
@@ -66,7 +82,16 @@ func (db *DB) ListKeyUsageAccountAccess(ctx context.Context) (map[int64]KeyUsage
 			continue
 		}
 		var allowed string
-		if err := rows.Scan(&item.ID, &item.Name, &item.Email, &item.UpstreamType, &item.PlanType, &allowed); err != nil {
+		var createdAt, updatedAt any
+		if err := rows.Scan(&item.ID, &item.Name, &createdAt, &updatedAt, &item.Platform, &item.Type, &item.UserID, &item.WorkspaceID, &item.AccountID, &item.HasRefreshToken, &item.Email, &item.UpstreamType, &item.PlanType, &allowed); err != nil {
+			return nil, err
+		}
+		item.CreatedAt, err = parseDBTimeValue(createdAt)
+		if err != nil {
+			return nil, err
+		}
+		item.UpdatedAt, err = parseDBTimeValue(updatedAt)
+		if err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(allowed), &item.AllowedAPIKeyIDs); err != nil {

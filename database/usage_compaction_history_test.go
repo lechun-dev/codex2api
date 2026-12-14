@@ -153,8 +153,8 @@ func TestUsageLogCompactionStatesRoundTripAndFilter(t *testing.T) {
 }
 
 func TestUsageLogInsertColumnCountIncludesCompactionHistory(t *testing.T) {
-	// 2026-11-23 coder(lq): Upstream has 72 columns including completion time; retain four local conversation trace fields.
-	const want = 76
+	// 2026-12-14 coder(lq): Retain four local encrypted conversation trace fields alongside upstream v3.3.0 fields.
+	const want = 85
 	if usageLogInsertColumnCount != want {
 		t.Fatalf("usageLogInsertColumnCount = %d, want %d", usageLogInsertColumnCount, want)
 	}

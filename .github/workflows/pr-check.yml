@@ -6,7 +6,8 @@ on:
   pull_request:
     paths-ignore:
       - 'docs/**'
-      - 'README.md'
+      - '**/README.md'
+      - '**/README.*.md'
       - 'CHANGELOG.md'
   push:
     branches:
@@ -14,7 +15,8 @@ on:
       - codex/**
     paths-ignore:
       - 'docs/**'
-      - 'README.md'
+      - '**/README.md'
+      - '**/README.*.md'
       - 'CHANGELOG.md'
 
 permissions:
@@ -144,7 +146,7 @@ jobs:
       - name: Test PostgreSQL compatibility and pending-account transactions
         env:
           CODEX2API_TEST_POSTGRES_DSN: postgres://codex2api_test:test-only@localhost:5432/codex2api_test?sslmode=disable
-        run: go test -race -count=1 ./database -run '^(TestPostgresTraceAndCapabilities|TestIntelligenceCheckPostgres|TestPendingAccountTransaction|TestKeyUsageAccountPermissionsPostgres)$'
+        run: go test -race -count=1 ./database -run '^(TestPostgresTraceAndCapabilities|TestIntelligenceCheckPostgres|TestPendingAccountTransaction|TestKeyUsageAccountPermissionsPostgres|TestAPIKeyWeeklyQuotaResetPostgres)$'
 
   mysql56-compatibility:
     # 2026-11-23 coder(lq): Execute the same startup/upgrade suite against both supported MySQL generations.
@@ -173,8 +175,8 @@ jobs:
           go-version-file: go.mod
       - name: Test MySQL startup, upgrades, settings, portal locks and usage queries
         env:
-          CODEX2API_MYSQL_TEST_DSN: root:test-only@tcp(127.0.0.1:3306)/codex2api_test?parseTime=true&charset=utf8&loc=UTC
-          CODEX2API_TEST_MYSQL_DSN: root:test-only@tcp(127.0.0.1:3306)/codex2api_test?parseTime=true&charset=utf8&loc=UTC
+          CODEX2API_MYSQL_TEST_DSN: root:test-only@tcp(127.0.0.1:3306)/codex2api_test?parseTime=true&charset=utf8mb4&loc=UTC
+          CODEX2API_TEST_MYSQL_DSN: root:test-only@tcp(127.0.0.1:3306)/codex2api_test?parseTime=true&charset=utf8mb4&loc=UTC
         run: go test -race -count=1 ./database -run 'TestMySQL.*Integration|TestAPIKeyAuthRevisionMySQL'
 
   test-race:

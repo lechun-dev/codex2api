@@ -94,8 +94,8 @@ jobs:
       # 这里直接起 mysql:5.6 服务容器跑真集成测试，自包含、不依赖上游 CI 的 check 结果。
       - name: Test MySQL 5.6 compatibility
         env:
-          CODEX2API_MYSQL_TEST_DSN: root:test-only@tcp(127.0.0.1:3306)/codex2api_test?parseTime=true&charset=utf8&loc=UTC
-          CODEX2API_TEST_MYSQL_DSN: root:test-only@tcp(127.0.0.1:3306)/codex2api_test?parseTime=true&charset=utf8&loc=UTC
+          CODEX2API_MYSQL_TEST_DSN: root:test-only@tcp(127.0.0.1:3306)/codex2api_test?parseTime=true&charset=utf8mb4&loc=UTC
+          CODEX2API_TEST_MYSQL_DSN: root:test-only@tcp(127.0.0.1:3306)/codex2api_test?parseTime=true&charset=utf8mb4&loc=UTC
         run: go test -count=1 ./database -run 'TestMySQL.*Integration|TestAPIKeyAuthRevisionMySQL'
 
       - name: Build Linux binary

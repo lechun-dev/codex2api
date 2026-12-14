@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -3542,6 +3543,31 @@ func TestStreamTranslatorRejectsMalformedFunctionArgumentsBeforeSuccess(t *testi
 	}
 }
 
+func TestChatTranslationKeepsPartialArgumentsAtOutputLimit(t *testing.T) {
+	const prefix = `{"query":`
+	st := NewStreamTranslator("chatcmpl-test", "model", 0)
+	st.Translate([]byte(`{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"search"}}`))
+	st.Translate([]byte(`{"type":"response.function_call_arguments.delta","output_index":0,"delta":"{\"query\":"}`))
+	terminal := []byte(`{"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":8,"output_tokens":3},"output":[{"type":"function_call","status":"incomplete","id":"fc_1","call_id":"call_1","name":"search","arguments":"{\"query\":"}]}}`)
+	result := st.TranslateParsedResult(gjson.ParseBytes(terminal))
+	if result.Failed || !result.Terminal || gjson.GetBytes(result.Chunk, "choices.0.finish_reason").String() != "length" || gjson.GetBytes(result.Chunk, "usage.completion_tokens").Int() != 3 {
+		t.Errorf("streamed truncation = %s, failed=%v, terminal=%v", result.Chunk, result.Failed, result.Terminal)
+	}
+	calls, err := ExtractToolCallsFromOutputValidated(terminal)
+	if err != nil || len(calls) != 1 || calls[0].Arguments != prefix {
+		t.Errorf("buffered truncation = %#v, %v", calls, err)
+	}
+
+	// The same response can also contain earlier calls which finished normally.
+	completedItem := bytes.Replace(terminal, []byte(`"status":"incomplete","id":"fc_1"`), []byte(`"status":"completed","id":"fc_1"`), 1)
+	if !NewStreamTranslator("id", "model", 0).TranslateParsedResult(gjson.ParseBytes(completedItem)).Failed {
+		t.Error("streamed truncation accepted malformed arguments on a completed call")
+	}
+	if _, err := ExtractToolCallsFromOutputValidated(completedItem); err == nil {
+		t.Error("buffered truncation accepted malformed arguments on a completed call")
+	}
+}
+
 func TestStreamTranslatorKeepsValidToolCallAtOutputLimit(t *testing.T) {
 	st := NewStreamTranslator("chatcmpl-test", "gpt-5.4", 0)
 	st.Translate([]byte(`{
@@ -4088,6 +4114,42 @@ func TestPrepareResponsesBody_KeepsBareWebSearchToolUnchanged(t *testing.T) {
 
 	if toolType := gjson.GetBytes(got, "tools.0.type").String(); toolType != "web_search" {
 		t.Fatalf("expected tools.0.type=web_search, got %q; body=%s", toolType, got)
+	}
+}
+
+// issue #968：官方 Codex 客户端按搜索模式发送 external_web_access /
+// indexed_web_access / search_content_types，转发时必须原样保留（含显式 false）。
+var officialCodexWebSearchTools = []struct{ name, tool string }{
+	{"cached", `{"type":"web_search","external_web_access":false}`},
+	{"live", `{"type":"web_search","external_web_access":true}`},
+	{"indexed", `{"type":"web_search","external_web_access":true,"indexed_web_access":true}`},
+	{"text and image", `{"type":"web_search","external_web_access":true,"search_content_types":["text","image"],"search_context_size":"medium"}`},
+}
+
+func TestPrepareResponsesBody_PreservesOfficialCodexWebSearchModes(t *testing.T) {
+	for _, tc := range officialCodexWebSearchTools {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := []byte(`{"model":"gpt-5.5","input":"hi","tools":[` + tc.tool + `]}`)
+			got, _ := PrepareResponsesBody(raw)
+			if tool := gjson.GetBytes(got, "tools.0").Raw; !jsonEqual(t, tool, tc.tool) {
+				t.Fatalf("web_search tool changed:\n got  %s\n want %s", tool, tc.tool)
+			}
+		})
+	}
+}
+
+func TestTranslateRequest_PreservesOfficialCodexWebSearchModes(t *testing.T) {
+	for _, tc := range officialCodexWebSearchTools {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := []byte(`{"model":"gpt-5.5","messages":[{"role":"user","content":"hi"}],"tools":[` + tc.tool + `]}`)
+			got, err := TranslateRequest(raw)
+			if err != nil {
+				t.Fatalf("TranslateRequest returned error: %v", err)
+			}
+			if tool := gjson.GetBytes(got, "tools.0").Raw; !jsonEqual(t, tool, tc.tool) {
+				t.Fatalf("web_search tool changed:\n got  %s\n want %s", tool, tc.tool)
+			}
+		})
 	}
 }
 

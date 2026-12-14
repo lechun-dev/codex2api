@@ -707,11 +707,11 @@ func TestUpdateSystemSettingsRewritesNewFieldsForMySQL56(t *testing.T) {
 			t.Fatalf("rewritten settings query missing %q: %s", fragment, capture.query)
 		}
 	}
-	if got := strings.Count(capture.query, "?"); got != 132 {
-		t.Fatalf("rewritten settings placeholder count = %d, want 132", got)
+	if got := strings.Count(capture.query, "?"); got != 144 {
+		t.Fatalf("rewritten settings placeholder count = %d, want 144", got)
 	}
-	if len(capture.args) != 132 {
-		t.Fatalf("rewritten settings argument count = %d, want 132", len(capture.args))
+	if len(capture.args) != 144 {
+		t.Fatalf("rewritten settings argument count = %d, want 144", len(capture.args))
 	}
 	wantTail := []interface{}{
 		settings.GithubToken,
@@ -734,8 +734,17 @@ func TestUpdateSystemSettingsRewritesNewFieldsForMySQL56(t *testing.T) {
 		settings.AutoResetCreditsOnExhaustionEnabled,
 		int64(settings.CodexWSDownstreamKeepaliveSlots),
 		"[]",
+		settings.ClaudeOAuthKeepaliveEnabled,
+		nil,
+		"",
+		settings.CodexImagesNativeEnabled,
+		settings.DisableChatCompletions,
+		settings.AutoResetCredits5hExhaustionEnabled,
+		"",
+		nil,
 		settings.PreservePromptFilterCustomPatterns,
 		settings.PreservePromptFilterReviewAPIKey,
+		nil, "", "", nil,
 	}
 	for i, want := range wantTail {
 		got := capture.args[len(capture.args)-len(wantTail)+i].Value

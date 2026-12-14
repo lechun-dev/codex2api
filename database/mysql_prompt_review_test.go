@@ -35,8 +35,14 @@ func TestMySQLPromptReviewFreshSchema(t *testing.T) {
 }
 
 func TestMySQLPromptReviewStartupUpgrade(t *testing.T) {
-	// Missing schema metadata, but data migrations have already been applied.
-	capture := &mysqlCaptureDriver{queryRow: []driver.Value{int64(0)}, execRowsAffectedSet: true}
+	// Missing review columns, but image-job metadata and data migrations are current.
+	capture := &mysqlCaptureDriver{
+		queryRow:            []driver.Value{int64(0)},
+		execRowsAffectedSet: true,
+		queryRowByFragment: map[string][]driver.Value{
+			"SELECT DATA_TYPE, CHARACTER_SET_NAME, COLLATION_NAME, IS_NULLABLE": {"longtext", "utf8", "utf8_general_ci", "YES"},
+		},
+	}
 	db := newMySQLCaptureDB(t, capture)
 	if err := db.migrateMySQL(context.Background()); err != nil {
 		t.Fatal(err)

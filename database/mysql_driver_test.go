@@ -1041,6 +1041,7 @@ type mysqlCaptureDriver struct {
 	execRowsAffectedSet bool
 	queryRow            []driver.Value
 	queryRows           [][]driver.Value
+	queryRowByFragment  map[string][]driver.Value
 	queryRowPos         int
 	execCount           int
 	execErrors          map[int]error
@@ -1089,6 +1090,12 @@ func (c *mysqlCaptureConn) QueryContext(_ context.Context, query string, args []
 	values := c.capture.queryRow
 	if c.capture.queryRowPos < len(c.capture.queryRows) {
 		values = c.capture.queryRows[c.capture.queryRowPos]
+	}
+	for fragment, row := range c.capture.queryRowByFragment {
+		if strings.Contains(query, fragment) {
+			values = row
+			break
+		}
 	}
 	c.capture.queryRowPos++
 	return &mysqlCaptureRows{values: values}, nil

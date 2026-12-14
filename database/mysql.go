@@ -376,20 +376,7 @@ func (db *DB) migrateMySQL(ctx context.Context) error {
 			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 			updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8`,
-		`CREATE TABLE IF NOT EXISTS image_generation_jobs (
-			id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
-			status VARCHAR(32) NOT NULL DEFAULT 'queued',
-			prompt MEDIUMTEXT NOT NULL,
-			params_json TEXT NULL,
-			api_key_id BIGINT DEFAULT 0,
-			api_key_name VARCHAR(255) DEFAULT '',
-			api_key_masked VARCHAR(64) DEFAULT '',
-			error_message TEXT NULL,
-			duration_ms INT DEFAULT 0,
-			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-			started_at DATETIME NULL,
-			completed_at DATETIME NULL
-		) ENGINE=InnoDB DEFAULT CHARSET=utf8`,
+		imageGenerationJobsMySQLDDL(),
 		`CREATE TABLE IF NOT EXISTS image_assets (
 			id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
 			job_id BIGINT NOT NULL DEFAULT 0,
@@ -631,6 +618,9 @@ func (db *DB) migrateMySQL(ctx context.Context) error {
 		if err := db.ensureMySQLColumn(ctx, column.table, column.name, column.def); err != nil {
 			return err
 		}
+	}
+	if err := db.ensureMySQLImageJobParamsLongText(ctx); err != nil {
+		return err
 	}
 	if err := db.ensureMySQLColumnDefault(
 		ctx,

@@ -76,3 +76,17 @@
 首次并行重负载测试中 TTFT 性能门槛曾失败一次；独立复跑和最终全量测试均通过，未放宽断言。
 
 PostgreSQL 分支保留上游实现；本地未运行真实 PostgreSQL 实例，不以 SQLite 或 MySQL 结果代替 PostgreSQL 验证。新增日文/繁体语言文件保留上游翻译，本地独有界面键使用既有英文作为兜底，并非完整翻译。
+
+
+## v3.3.2 后续修复：API Key Token 统计超时（2026-12-14）
+
+- **生产证据**：`GET /api/admin/usage/api-keys` 本机复现约 15.02 秒返回 `context deadline exceeded`；连续采样定位在 `usageAPIKeyMetadata` 的名称补齐 SQL，而不是 Token 汇总。旧 SQL 将现存密钥与历史名称关联子查询放在一起，执行计划存在相关子查询排序。
+- **修复**：现存密钥按主键批量读取（每批最多 128 个、去重正整数 ID），只有不存在的 ID 才进入历史查询；历史查询用独立 LIMIT 1 子查询加 UNION ALL 分批返回，不再以关联子查询挂在现存密钥查询后。排序为 `api_key_id DESC, created_at DESC, id DESC`，复用现有索引，不新建索引或调整超时。
+- **业务口径**：现存密钥使用当前名称及脱敏密钥；已删除密钥使用最新非空历史快照；排除 499，保留其他错误请求，同时间按日志 id 决定最新记录。名称和脱敏片段从同一条历史记录取值，不分别取 MAX。无快照保留空身份，不影响 Token/计费聚合。
+- **兼容检查**：没有 DDL、新表或字符集转换；没有 CTE、窗口/JSON 函数、降序索引或 MySQL 8 专用排序规则。字符串只在原表字段内 COALESCE，不跨字符集表关联；保留历史 utf8 字段限制。
+- **只读性能核验**：2026-12-14 正式库实际是 MySQL 8.4.13；当天样本 7 个 ID 均为现存密钥。新名称查询连续三次为 12.8 / 17.0 / 15.9 毫秒（含 mysql 客户端启动开销），不读取 usage_logs；历史查询 EXPLAIN 使用既有 `(api_key_id, created_at)` 索引逆向扫描，无 filesort。这不是修复后完整 HTTP 接口的生产耗时，服务未替换或重启。
+- **回归入口**：`TestAPIKeyMetadata*`、`TestMySQLAPIKeyMetadataIntegration`；覆盖现存/已删除/缺失 ID、空名称、重复及非法 ID、跨批次、中文、同秒快照、499 和空快照排除、名称变更后的 Token/账号/总览统计。真实 MySQL 5.6.41 / 8.0.44 回归包含 race；另复跑 v3.3.2 的错误摘要与 Prompt 视图查询测试。
+- 前端 `APIKeyTokenUsagePanel` 将加载中、失败、成功空结果分开显示，失败可以直接重试；旧请求中止后不得覆盖新请求状态。浏览器回归入口：`npm run test:key-usage`。
+- 此次名称查询改为跨驱动公共 SQL，SQLite 已覆盖；本地未运行真实 PostgreSQL，不宣称已完成 PostgreSQL 集成验证。生产新完整接口性能仍需部署后核验。
+
+最终验证：MySQL 5.6.41 / 8.0.44 完整数据库集成回归（含 race）通过；`go test -p 2 ./...`、`go build ./...`、前端 typecheck/build 通过；Key 门户及 Token 统计浏览器回归共 6 项通过。前端构建仍有现有大分块提示。

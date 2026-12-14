@@ -1,5 +1,12 @@
 # Changelog
 
+## v3.3.3 - 2026-12-14
+
+### Fixes
+
+- **Avoid API Key token-statistics timeouts on MySQL.** Resolve current key labels directly from `api_keys`; fetch historical snapshots only for missing IDs, using bounded parameterized batches and the existing key/time index. Preserve renamed-key grouping, deleted-key labels, cancellation exclusion and timestamp tie-breaking. No schema migration or timeout increase.
+- Show a persistent error/retry state for failed API Key token statistics instead of an empty usage table; ignore results and loading-state changes from superseded requests.
+
 ## v3.3.2 - 2026-12-14
 
 ### Fixes

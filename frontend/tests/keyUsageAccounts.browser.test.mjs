@@ -23,12 +23,15 @@ before(async () => {
       return `import React from 'react'; import {createRoot} from 'react-dom/client';
         import Accounts from ${JSON.stringify(path.join(root, 'src/components/KeyUsageAccounts.tsx'))};
         import Permissions from ${JSON.stringify(path.join(root, 'src/components/KeyUsageAccountPermissions.tsx'))};
+        import TokenUsage from ${JSON.stringify(path.join(root, 'src/components/APIKeyTokenUsagePanel.tsx'))};
         import APIKeys from ${JSON.stringify(path.join(root, 'src/pages/APIKeys.tsx'))};
         import {ToastProvider} from ${JSON.stringify(path.join(root, 'src/components/ToastProvider.tsx'))};
         import {VisibleChannelsProvider} from ${JSON.stringify(path.join(root, 'src/visibleChannels.tsx'))};
         import {MemoryRouter} from 'react-router-dom';
         import ${JSON.stringify(path.join(root, 'src/i18n.ts'))}; import ${JSON.stringify(path.join(root, 'src/index.css'))};
-        createRoot(document.getElementById('root')).render(window.__keyEditor
+        createRoot(document.getElementById('root')).render(window.__tokenUsage
+          ? React.createElement(ToastProvider,null,React.createElement(TokenUsage,{showFullUsageNumbers:true}))
+          : window.__keyEditor
           ? React.createElement(MemoryRouter,null,React.createElement(VisibleChannelsProvider,null,React.createElement(ToastProvider,null,React.createElement(APIKeys))))
           : React.createElement(React.Fragment,null,
           React.createElement(Permissions), React.createElement(Accounts,{apiKey:'fixture-key'})));`
@@ -369,4 +372,67 @@ test('portal keeps groups read-only, scopes reauthorization and confirms reset c
   await page.evaluate(() => document.documentElement.classList.add('dark'))
   await page.screenshot({ path: path.join(artifactDir, 'account-cards-dark.png'), fullPage: true })
   console.log('Card screenshots:', artifactDir)
+})
+
+// 2026-12-14 coder(lq): A failed token request must show a persistent retry state, not zero usage; retry must recover without reloading the page.
+test('token usage distinguishes timeout, retry, and successful empty data', async t => {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
+  page.setDefaultTimeout(5000)
+  t.after(() => page.close())
+  await page.route('http://portal.test/**', route => route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }))
+  await page.goto('http://portal.test/')
+  await page.evaluate(() => {
+    localStorage.setItem('lang', 'zh')
+    window.__tokenUsage = true
+    window.__tokenReads = 0
+    window.fetch = async () => {
+      window.__tokenReads += 1
+      if (window.__tokenReads === 1) return new Response(JSON.stringify({ error: 'context deadline exceeded' }), { status: 500, headers: { 'Content-Type': 'application/json' } })
+      return new Promise(resolve => { window.__completeTokenRetry = () => resolve(new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } })) })
+    }
+  })
+  await page.addStyleTag({ content: css })
+  await page.addScriptTag({ content: script })
+  const failure = page.locator('tbody [role="alert"]')
+  await failure.waitFor()
+  assert.match(await failure.textContent(), /context deadline exceeded/)
+  assert.equal(await page.locator('.ak-usage-summary').getByText('—', { exact: true }).count(), 4)
+  assert.equal(await page.getByText('该时间范围内暂无使用记录', { exact: true }).count(), 0)
+  assert.equal(await page.getByText('共 0 个密钥', { exact: true }).count(), 0)
+  await failure.getByRole('button', { name: '重试', exact: true }).click()
+  await page.waitForFunction(() => Boolean(window.__completeTokenRetry))
+  assert.equal(await failure.count(), 0)
+  assert.equal(await page.getByText('该时间范围内暂无使用记录', { exact: true }).count(), 0)
+  await page.evaluate(() => window.__completeTokenRetry())
+  await page.getByText('该时间范围内暂无使用记录', { exact: true }).waitFor()
+  assert.equal(await failure.count(), 0)
+  assert.equal(await page.evaluate(() => window.__tokenReads), 2)
+})
+
+// 2026-12-14 coder(lq): Even a transport that delivers a response after abort must not replace the new range's rows or loading state.
+test('token usage ignores a superseded range response', async t => {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
+  page.setDefaultTimeout(5000)
+  await page.clock.install({ time: new Date('2026-12-14T04:00:00Z') })
+  t.after(() => page.close())
+  await page.route('http://portal.test/**', route => route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }))
+  await page.goto('http://portal.test/')
+  await page.evaluate(() => {
+    localStorage.setItem('lang', 'zh')
+    window.__tokenUsage = true
+    window.__tokenPending = []
+    window.fetch = () => new Promise(resolve => window.__tokenPending.push(label => resolve(new Response(JSON.stringify({ items: [{ api_key_id: 7, api_key_name: label, api_key_masked: 'masked', label, requests: 1, input_tokens: 1, output_tokens: 2, cached_tokens: 0, total_tokens: 3, error_count: 0, user_billed: 0.01 }] }), { status: 200, headers: { 'Content-Type': 'application/json' } }))))
+  })
+  await page.addStyleTag({ content: css })
+  await page.addScriptTag({ content: script })
+  await page.waitForFunction(() => window.__tokenPending.length === 1)
+  await page.getByRole('tab', { name: '本月', exact: true }).click()
+  await page.waitForFunction(() => window.__tokenPending.length === 2)
+  await page.evaluate(() => window.__tokenPending[0]('过期范围密钥'))
+  await page.locator('tbody').getByText('加载中…', { exact: true }).waitFor()
+  assert.equal(await page.getByText('过期范围密钥', { exact: true }).count(), 0)
+  await page.evaluate(() => window.__tokenPending[1]('新范围密钥'))
+  await page.locator('tbody').getByText('新范围密钥', { exact: true }).waitFor()
+  assert.equal(await page.getByText('过期范围密钥', { exact: true }).count(), 0)
+  assert.equal(await page.locator('tbody [role="alert"]').count(), 0)
 })

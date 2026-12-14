@@ -142,7 +142,8 @@ export default function APIKeyTokenUsagePanel({
   );
 
   const [items, setItems] = useState<APIKeyTokenStat[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [search, setSearch] = useState("");
   const [sortKey, setSortKey] = useState<SortKey>("total_tokens");
   const [sortDir, setSortDir] = useState<SortDir>("desc");
@@ -204,6 +205,9 @@ export default function APIKeyTokenUsagePanel({
     const controller = new AbortController();
     reloadAbort.current = controller;
     setLoading(true);
+    // 2026-12-14 coder(lq): Never present a failed/new-range request as zero usage or retain totals from a previous range.
+    setLoadError("");
+    setItems([]);
     // 范围变化或手动刷新：已展开的账号明细缓存作废。
     setExpandedIds(new Set());
     setAccountLoadingIds(new Set());
@@ -216,11 +220,14 @@ export default function APIKeyTokenUsagePanel({
         api.getAPIKeyTokenStats({ ...range, signal: controller.signal }),
         refreshFullUsageSetting(),
       ]);
-      setItems(data.items ?? []);
+      if (!controller.signal.aborted) setItems(data.items ?? []);
     } catch (err) {
-      if (!controller.signal.aborted) showToast(getErrorMessage(err), "error");
+      if (!controller.signal.aborted) {
+        setLoadError(getErrorMessage(err));
+        showToast(getErrorMessage(err), "error");
+      }
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   };
 
@@ -441,7 +448,7 @@ export default function APIKeyTokenUsagePanel({
             </span>
           </div>
           <span className="text-xl font-semibold tabular-nums tracking-tight text-foreground">
-            {formatUsageNumber(summary.requests, showFullUsageNumbers, locale)}
+            {loading || loadError ? "—" : formatUsageNumber(summary.requests, showFullUsageNumbers, locale)}
           </span>
         </div>
         <div className="ak-usage-stat" data-tone="info">
@@ -454,7 +461,7 @@ export default function APIKeyTokenUsagePanel({
             </span>
           </div>
           <span className="text-xl font-semibold tabular-nums tracking-tight text-foreground">
-            {formatUsageNumber(summary.totalTokens, showFullUsageNumbers, locale)}
+            {loading || loadError ? "—" : formatUsageNumber(summary.totalTokens, showFullUsageNumbers, locale)}
           </span>
         </div>
         <div
@@ -476,7 +483,7 @@ export default function APIKeyTokenUsagePanel({
                 : "text-foreground"
             }`}
           >
-            {formatUsageNumber(summary.errorCount, showFullUsageNumbers, locale)}
+            {loading || loadError ? "—" : formatUsageNumber(summary.errorCount, showFullUsageNumbers, locale)}
           </span>
         </div>
         <div className="ak-usage-stat" data-tone="success">
@@ -489,7 +496,7 @@ export default function APIKeyTokenUsagePanel({
             </span>
           </div>
           <span className="text-xl font-semibold tabular-nums tracking-tight text-emerald-700 dark:text-emerald-400">
-            {formatUSD(summary.userBilled)}
+            {loading || loadError ? "—" : formatUSD(summary.userBilled)}
           </span>
         </div>
       </div>
@@ -562,7 +569,7 @@ export default function APIKeyTokenUsagePanel({
       <div className="flex items-center justify-between gap-2">
         <ValuePill tone="neutral">
           <span className="font-mono tabular-nums">
-            {t("apiKeys.tokenUsageRowCount", { count: sortedItems.length })}
+            {loading ? t("common.loading") : loadError ? t("common.loadFailed") : t("apiKeys.tokenUsageRowCount", { count: sortedItems.length })}
           </span>
         </ValuePill>
         <span className="hidden text-[11px] text-muted-foreground sm:inline">
@@ -660,7 +667,14 @@ export default function APIKeyTokenUsagePanel({
             {sortedItems.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={8} className="text-center text-sm text-muted-foreground">
-                  {t("apiKeys.tokenUsageEmpty")}
+                  {loading ? t("common.loading") : loadError ? (
+                    <div role="alert" className="flex flex-col items-center gap-2 py-2">
+                      <span>{t("common.loadFailed")}: {loadError}</span>
+                      <button type="button" className="font-medium text-primary hover:underline" onClick={() => void reload()}>
+                        {t("common.retry")}
+                      </button>
+                    </div>
+                  ) : t("apiKeys.tokenUsageEmpty")}
                 </TableCell>
               </TableRow>
             ) : (

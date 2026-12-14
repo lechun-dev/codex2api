@@ -325,57 +325,83 @@ func (key usageAPIKeyIdentity) label() string {
 // usageAPIKeyMetadata resolves display fields after aggregation. A deleted key
 // uses its most recent available log snapshot so its history remains identifiable.
 func (db *DB) usageAPIKeyMetadata(ctx context.Context, ids []int64) (map[int64]usageAPIKeyIdentity, error) {
+	ids = positiveUniqueIDs(ids)
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	selectIDs := `SELECT CAST(value AS BIGINT) AS id FROM jsonb_array_elements_text($1::jsonb)`
-	if db.isSQLite() {
-		selectIDs = `SELECT CAST(value AS INTEGER) AS id FROM json_each($1)`
-	}
-	args := []interface{}{encodeInt64SliceJSON(ids)}
-	prefix, table := "WITH wanted AS ("+selectIDs+")", "wanted w"
-	if db.isMySQL() {
-		// 2026-11-23 coder(lq): Keep deleted-key labels without CTE/JSON SQL; IDs remain bound parameters on MySQL 5.6.
-		ids = positiveUniqueIDs(ids)
-		if len(ids) == 0 {
-			return nil, nil
-		}
-		selects := make([]string, len(ids))
-		for i, placeholder := range dbPlaceholders(false, 1, len(ids)) {
-			selects[i] = "SELECT " + placeholder + " AS id"
-		}
-		prefix, table, args = "", "("+strings.Join(selects, " UNION ALL ")+") w", argsFromInt64s(ids)
-	}
-	rows, err := db.conn.QueryContext(ctx, `
-`+prefix+`
-		SELECT w.id, COALESCE(k.name, h.api_key_name, ''), COALESCE(k.key, ''), COALESCE(h.api_key_masked, '')
-		FROM `+table+`
-		LEFT JOIN api_keys k ON k.id = w.id
-		LEFT JOIN usage_logs h ON k.id IS NULL AND h.id = (
-			SELECT l.id FROM usage_logs l
-			WHERE l.api_key_id = w.id AND l.status_code <> 499
-			  AND (NULLIF(l.api_key_name, '') IS NOT NULL OR NULLIF(l.api_key_masked, '') IS NOT NULL)
-			ORDER BY l.created_at DESC, l.id DESC
-			LIMIT 1
-		)`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
 	metadata := make(map[int64]usageAPIKeyIdentity, len(ids))
-	for rows.Next() {
-		var item usageAPIKeyIdentity
-		var key string
-		if err := rows.Scan(&item.id, &item.name, &key, &item.masked); err != nil {
+	// 2026-12-14 coder(lq): Resolve live keys without touching usage_logs. A LEFT JOIN with a correlated fallback can still execute/sort history for live keys on MySQL.
+	const batchSize = 128
+	for offset := 0; offset < len(ids); offset += batchSize {
+		batch := ids[offset:min(offset+batchSize, len(ids))]
+		query := `SELECT k.id, COALESCE(k.name, ''), COALESCE(k.key, '') FROM api_keys k WHERE k.id IN (` + strings.Join(dbPlaceholders(db.isSQLite(), 1, len(batch)), ",") + `)`
+		rows, err := db.conn.QueryContext(ctx, query, argsFromInt64s(batch)...)
+		if err != nil {
 			return nil, err
 		}
-		if key != "" {
-			item.masked = security.MaskAPIKey(key)
+		for rows.Next() {
+			var item usageAPIKeyIdentity
+			var key string
+			if err := rows.Scan(&item.id, &item.name, &key); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if key != "" {
+				item.masked = security.MaskAPIKey(key)
+			}
+			metadata[item.id] = item
 		}
-		metadata[item.id] = item
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
 	}
-	return metadata, rows.Err()
+
+	missing := make([]int64, 0)
+	for _, id := range ids {
+		if _, found := metadata[id]; !found {
+			missing = append(missing, id)
+			metadata[id] = usageAPIKeyIdentity{id: id}
+		}
+	}
+	// 2026-12-14 coder(lq): Only deleted IDs need history. Bound UNION batches avoid N+1 round trips and correlated subqueries; ID-first ordering follows the existing (api_key_id, created_at) index, with id breaking timestamp ties.
+	for offset := 0; offset < len(missing); offset += batchSize {
+		batch := missing[offset:min(offset+batchSize, len(missing))]
+		selects := make([]string, len(batch))
+		for i, placeholder := range dbPlaceholders(db.isSQLite(), 1, len(batch)) {
+			selects[i] = fmt.Sprintf(`SELECT * FROM (
+				SELECT l.api_key_id, COALESCE(l.api_key_name, '') AS api_key_name, COALESCE(l.api_key_masked, '') AS api_key_masked
+				FROM usage_logs l
+				WHERE l.api_key_id = %s AND l.status_code <> 499
+				  AND (NULLIF(l.api_key_name, '') IS NOT NULL OR NULLIF(l.api_key_masked, '') IS NOT NULL)
+				ORDER BY l.api_key_id DESC, l.created_at DESC, l.id DESC
+				LIMIT 1
+			) AS history_%d`, placeholder, i)
+		}
+		rows, err := db.conn.QueryContext(ctx, strings.Join(selects, " UNION ALL "), argsFromInt64s(batch)...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var item usageAPIKeyIdentity
+			if err := rows.Scan(&item.id, &item.name, &item.masked); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			metadata[item.id] = item
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+	}
+	return metadata, nil
 }
 
 // APIKeyTokenStat 是 API Key 在某时间区间内的 token 使用排行项。

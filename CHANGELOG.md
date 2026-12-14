@@ -1,5 +1,11 @@
 # Changelog
 
+## v3.3.4 - 2026-12-14
+
+### Performance
+
+- Cache successful prompt risk trust schema initialization per database instance. Subsequent checks skip eight MySQL statements, while failed or cancelled initialization can be retried. No schema migration or changes to policy enforcement and auditing.
+
 ## v3.3.3 - 2026-12-14
 
 ### Fixes

@@ -92,11 +92,14 @@ type PromptRiskTrustPolicyQuery struct {
 var promptRiskTrustSchemaMu sync.Mutex
 
 func (db *DB) ensurePromptRiskTrustTables(ctx context.Context) error {
-	if db == nil {
+	if db == nil || db.conn == nil {
 		return errors.New("database unavailable")
 	}
 	promptRiskTrustSchemaMu.Lock()
 	defer promptRiskTrustSchemaMu.Unlock()
+	if db.promptRiskTrustSchemaReady {
+		return nil
+	}
 	policyDDL := `CREATE TABLE IF NOT EXISTS prompt_risk_trust_policies (
 		id BIGSERIAL PRIMARY KEY,
 		subject_type VARCHAR(40) NOT NULL,
@@ -250,6 +253,7 @@ func (db *DB) ensurePromptRiskTrustTables(ctx context.Context) error {
 			}
 		}
 	}
+	db.promptRiskTrustSchemaReady = true
 	return nil
 }
 

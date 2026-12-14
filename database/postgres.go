@@ -212,6 +212,9 @@ type DB struct {
 
 	promptFilterAudit *promptFilterAuditQueue
 
+	// 2026-12-14 coder(lq): Guarded by promptRiskTrustSchemaMu; cache success per DB without poisoning retries after transient migration failures.
+	promptRiskTrustSchemaReady bool
+
 	backgroundTaskMu      sync.Mutex
 	backgroundTaskWg      sync.WaitGroup
 	backgroundTaskDrain   sync.Once

@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"fmt"
 	"io"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -26,23 +27,45 @@ var mysqlKeywordBeforeKey = map[string]struct{}{
 }
 
 func init() {
-	sql.Register(mysqlDriverName, mysqlRewriteDriver{inner: &mysql.MySQLDriver{}})
+	sql.Register(mysqlDriverName, mysqlRewriteDriver{inner: &mysql.MySQLDriver{}, interpolateViewReads: true})
 }
 
 type mysqlRewriteDriver struct {
-	inner driver.Driver
+	inner                driver.Driver
+	interpolateViewReads bool
 }
 
 func (d mysqlRewriteDriver) Open(name string) (driver.Conn, error) {
+	if d.interpolateViewReads {
+		config, err := mysql.ParseDSN(name)
+		if err != nil {
+			return nil, err
+		}
+		// 2026-12-14 coder(lq): Old 5.6 view reads can fail with 1615 during prepare. Enable driver escaping only for the view read path below; DSN validation still rejects unsafe collations.
+		config.InterpolateParams = true
+		name = config.FormatDSN()
+		// 2026-12-14 coder(lq): The driver rejects unsafe collations, but charset= can also select a multibyte encoding; validate every fallback charset before opening a connection.
+		options, err := url.ParseQuery(name[strings.LastIndex(name, "?")+1:])
+		if err != nil {
+			return nil, fmt.Errorf("invalid MySQL connection options")
+		}
+		for _, charset := range strings.Split(options.Get("charset"), ",") {
+			switch strings.ToLower(strings.TrimSpace(charset)) {
+			case "big5", "cp932", "gb2312", "gbk", "sjis", "gb18030":
+				return nil, fmt.Errorf("MySQL view parameter interpolation does not support unsafe charset %q; use utf8 or utf8mb4", charset)
+			}
+		}
+	}
 	conn, err := d.inner.Open(name)
 	if err != nil {
 		return nil, err
 	}
-	return mysqlRewriteConn{Conn: conn}, nil
+	return mysqlRewriteConn{Conn: conn, interpolateViewReads: d.interpolateViewReads}, nil
 }
 
 type mysqlRewriteConn struct {
 	driver.Conn
+	interpolateViewReads bool
 }
 
 func (c mysqlRewriteConn) Prepare(query string) (driver.Stmt, error) {
@@ -71,6 +94,10 @@ func (c mysqlRewriteConn) PrepareContext(ctx context.Context, query string) (dri
 }
 
 func (c mysqlRewriteConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	// 2026-12-14 coder(lq): Keep existing binary parameter semantics for writes (notably zero-time cursors); database/sql falls back to our PrepareContext.
+	if c.interpolateViewReads && len(args) > 0 {
+		return nil, driver.ErrSkip
+	}
 	if execer, ok := c.Conn.(driver.ExecerContext); ok {
 		rewritten, paramOrder := rewriteSQLForMySQLWithParamOrder(query)
 		rewrittenArgs, err := rewriteMySQLArgs(args, paramOrder)
@@ -83,6 +110,9 @@ func (c mysqlRewriteConn) ExecContext(ctx context.Context, query string, args []
 }
 
 func (c mysqlRewriteConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	if c.interpolateViewReads && len(args) > 0 && !mysqlReadsPromptVisibilityView(query) {
+		return nil, driver.ErrSkip
+	}
 	if queryer, ok := c.Conn.(driver.QueryerContext); ok {
 		rewritten, paramOrder := rewriteSQLForMySQLWithParamOrder(query)
 		rewrittenArgs, err := rewriteMySQLArgs(args, paramOrder)
@@ -92,6 +122,15 @@ func (c mysqlRewriteConn) QueryContext(ctx context.Context, query string, args [
 		return queryer.QueryContext(ctx, rewritten, rewrittenArgs)
 	}
 	return nil, driver.ErrSkip
+}
+
+func mysqlReadsPromptVisibilityView(query string) bool {
+	for _, token := range scanMySQLSQLTokens(query) {
+		if token.value == "prompt_request_visible_records" {
+			return true
+		}
+	}
+	return false
 }
 
 func (c mysqlRewriteConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {

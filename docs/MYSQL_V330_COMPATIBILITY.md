@@ -2,6 +2,19 @@
 
 日期：2026-12-14；维护人：lq。
 
+## 2026-12-14 测试站功能验收补充
+
+测试站实际连接 MySQL `5.6.16-log`。`v3.3.1` 已能启动，但只检查 `/health` 不足以覆盖管理功能，验收发现以下遗漏：
+
+- `/api/admin/ops/errors/summary`、`/api/admin/usage/logs/error-summary` 返回 1064：原始日志和小时汇总分支都使用了 MySQL 不接受的 `CAST(... AS DOUBLE PRECISION)`。改为直接 `COALESCE(SUM(...), 0)`，由现有 Go `float64` 扫描接收结果；保留错误口径、筛选条件和空结果兜底。
+- Prompt 请求及会话列表在旧版本 MySQL 的视图预处理路径持续返回 1615。MySQL 驱动对访问 `prompt_request_visible_records` 的参数化读取使用自身的安全参数插值，避免服务器预处理；保留原视图、隐藏规则及事务锁 SQL，不手工拼接参数、不修改数据库缓存参数。其他参数化查询和写入仍走原有的服务器预处理，避免全局切换文本协议改变零时间游标等历史行为。连接仅使用受驱动支持的安全字符集/排序规则，驱动仍拒绝不安全的多字节排序规则组合。
+
+新增 `TestMySQL330ReadRegressionIntegration` 覆盖原始/小时汇总错误统计数值（含非整数均值）、空结果、隐藏记录、列表/会话/详情查询及会话级 `Com_stmt_prepare` 计数。参数转义同时覆盖普通 SQL 模式与 `NO_BACKSLASH_ESCAPES`、中文/emoji、引号/反斜杠/问号/NUL、二进制及重复乱序占位符。`TestMySQLConnectionInterpolation` 和 `TestMySQLViewInterpolationRouting` 检查连接选项保留、安全校验与修复范围。
+
+本补丁不恢复已删除账号、不打开公开门户、不变更测试/生产配置，也不自动发布；真实模型调用和账号刷新仍须使用专用测试账号验收。
+
+修复后的验证使用本机隔离的 MySQL 5.6.41 / 8.0.44：既有 MySQL 集成矩阵（含 race）两版本通过；新增读取回归用例（含 race）分别连续 3 次通过；`go test -p 2 ./...`、`go build ./...` 通过。这里不将本机结果表述成测试站 5.6.16 已部署验收通过，重新发布后仍须复查上述接口。
+
 ## 2026-12-14 发布故障补充
 
 `v3.3.0` 测试站发布后出现 502：账号池初始化调用的独立设置投影 `GetSchedulerRuntimeSettings` 没有对 `codex_plan_model_allowlists` 做 NULL 兜底。MySQL 5.6 的新增 TEXT 列不能使用默认值，旧设置行补列后仍为 NULL；扫描进 Go string 时启动失败，systemd 自动重启，应用端口未监听。

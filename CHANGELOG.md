@@ -1,5 +1,13 @@
 # Changelog
 
+## v3.3.2 - 2026-12-14
+
+### Fixes
+
+- **Restore error summaries on MySQL 5.6/8.0.** Remove unsupported floating-point casts from both raw-log and hourly-rollup queries used by Operations and Usage error summaries, preserving filters, empty results and fractional averages.
+- **Avoid Prompt request-list failures on older MySQL 5.6.** Use driver-managed parameter interpolation only for reads of the visible-records view to avoid the server-side prepared-statement path returning error 1615. Preserve hidden-record rules, transaction locks and existing parameter semantics for other queries and writes; reject unsafe connection encodings.
+- Add real MySQL 5.6/8.0 regression coverage for error-summary values, request visibility, parameter escaping and server-prepare counters. This release does not restore deleted accounts or change portal settings. See `docs/MYSQL_V330_COMPATIBILITY.md` for validation and deployment caveats.
+
 ## v3.3.0 - 2026-12-14
 
 ### Local MySQL compatibility

@@ -7263,6 +7263,7 @@ func (db *DB) GetUsageErrorSummary(ctx context.Context, f UsageLogFilter) (*Usag
 		durationRows += partDurationRows
 		return nil
 	}
+	// 2026-12-14 coder(lq): SUM already scans into float64; avoid CAST AS DOUBLE PRECISION, which MySQL 5.6/8.0 do not accept as a cast target.
 	const rawColumns = `SELECT
 		COUNT(*),
 		COALESCE(SUM(CASE WHEN u.status_code >= 400 AND u.status_code < 500 THEN 1 ELSE 0 END), 0),
@@ -7272,7 +7273,7 @@ func (db *DB) GetUsageErrorSummary(ctx context.Context, f UsageLogFilter) (*Usag
 		COALESCE(SUM(CASE WHEN u.status_code = 499 THEN 1 ELSE 0 END), 0),
 		COALESCE(SUM(CASE WHEN ` + usageLogTimeoutPredicate + ` THEN 1 ELSE 0 END), 0),
 		COALESCE(SUM(CASE WHEN COALESCE(u.is_retry_attempt, false) THEN 1 ELSE 0 END), 0),
-		CAST(COALESCE(SUM(u.duration_ms), 0) AS DOUBLE PRECISION),
+		COALESCE(SUM(u.duration_ms), 0),
 		COUNT(u.duration_ms)
 		FROM usage_logs u
 		WHERE `
@@ -7300,7 +7301,7 @@ func (db *DB) GetUsageErrorSummary(ctx context.Context, f UsageLogFilter) (*Usag
 			`+sumBigint("CASE WHEN u.status_code = 499 THEN u.requests ELSE 0 END")+`,
 			`+sumBigint("u.error_timeouts")+`,
 			`+sumBigint("u.error_retry_attempts")+`,
-			CAST(COALESCE(SUM(u.error_duration_ms_sum), 0) AS DOUBLE PRECISION),
+			COALESCE(SUM(u.error_duration_ms_sum), 0),
 			`+sumBigint("u.error_duration_rows")+`
 			FROM usage_log_hourly u
 			WHERE `+where, args); err != nil {

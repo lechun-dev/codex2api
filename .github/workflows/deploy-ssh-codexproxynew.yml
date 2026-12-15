@@ -39,10 +39,6 @@ on:
         description: Optional URL checked after restart
         type: string
         default: ''
-      clear_conversation_exclude:
-        description: Remove CODEX_CONVERSATION_EXCLUDE from remote shared/.env before restart
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -197,20 +193,6 @@ jobs:
           echo "Uploading $(du -h build/codex2api | cut -f1) to $DEPLOY_HOST"
           scp -C "${ssh_opts[@]}" build/codex2api "$remote:$upload_tmp"
           echo "::endgroup::"
-
-          if [[ "${{ inputs.clear_conversation_exclude }}" == "true" ]]; then
-            echo "::group::Clear conversation archive exclusion"
-            ssh "${ssh_opts[@]}" "$remote" "
-              set -eu
-              if [ -f '$DEPLOY_DIR/shared/.env' ] && grep -q '^CODEX_CONVERSATION_EXCLUDE=' '$DEPLOY_DIR/shared/.env'; then
-                sudo -n sed -i '/^CODEX_CONVERSATION_EXCLUDE=/d' '$DEPLOY_DIR/shared/.env'
-                echo 'CODEX_CONVERSATION_EXCLUDE cleared'
-              else
-                echo 'CODEX_CONVERSATION_EXCLUDE not present'
-              fi
-            "
-            echo "::endgroup::"
-          fi
 
           echo "::group::Activate release"
           ssh "${ssh_opts[@]}" "$remote" "

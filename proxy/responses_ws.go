@@ -313,6 +313,7 @@ func stripNewAPIPolicyWebSocketEventID(payload []byte) ([]byte, string) {
 // 安全上下文，再归一化请求体、在重试循环内带排除项重新选号转发；可恢复的失败按协议写回错误
 // 帧并保留连接，需要关闭连接的致命失败才返回 close error。
 func (h *Handler) forwardResponsesWebSocketTurn(c *gin.Context, conn *websocket.Conn, rawPayload []byte, policyEventID string, options *responsesWSForwardOptions) (returnErr error) {
+	turnStarted := time.Now()
 	defer releasePromptRequestFrameBody(c)
 	reservation, admitted := security.TryAcquireRequestMemory(int64(len(rawPayload)))
 	if !admitted {
@@ -1113,7 +1114,7 @@ func (h *Handler) forwardResponsesWebSocketTurn(c *gin.Context, conn *websocket.
 		}
 		preserveAffinity := preserveContinuationBinding()
 		allowContinuationDegrade := canDegradeContinuation()
-		if err := h.streamResponsesWSUpstream(c, conn, resp, account, proxyURL, affinityKey, affinityGuard, preserveAffinity, allowContinuationDegrade, logModel, attemptEffectiveModel, attemptLogEffectiveModel, reasoningEffort, serviceTier, relayTier, respCacheOwner, lineageScope, attemptReplay, start, ttftGuard, retryEnabled, hideUpstreamErrors, useWebsocket, fallbackLog, attempt+1, options, continuousRetryPolicy, reqGuard, upstreamCancel); err != nil {
+		if err := h.streamResponsesWSUpstream(c, conn, resp, account, proxyURL, affinityKey, affinityGuard, preserveAffinity, allowContinuationDegrade, logModel, attemptEffectiveModel, attemptLogEffectiveModel, reasoningEffort, serviceTier, relayTier, respCacheOwner, lineageScope, attemptReplay, start, rawBody, policyEventID, turnStarted, ttftGuard, retryEnabled, hideUpstreamErrors, useWebsocket, fallbackLog, attempt+1, options, continuousRetryPolicy, reqGuard, upstreamCancel); err != nil {
 			if continuousRetryDeadlineExceeded(c.Request.Context()) {
 				return errResponsesWSClientGone
 			}
@@ -1234,6 +1235,9 @@ func (h *Handler) streamResponsesWSUpstream(
 	lineageScope string,
 	replayInput *responsesWSReplaySource,
 	start time.Time,
+	archiveRawBody []byte,
+	archivePolicyEventID string,
+	archiveTurnStarted time.Time,
 	ttftGuard *firstTokenTimeoutGuard,
 	retryEnabled bool,
 	hideUpstreamErrors bool,
@@ -1339,6 +1343,9 @@ func (h *Handler) streamResponsesWSUpstream(
 		if len(completedResponsePayload) > 0 {
 			if options != nil && options.onResponseCompleted != nil && gjson.GetBytes(completedResponsePayload, "type").String() == "response.completed" {
 				options.onResponseCompleted(append([]byte(nil), completedResponsePayload...))
+			}
+			if record := h.buildResponsesWebSocketConversationRecord(c, archiveRawBody, completedResponsePayload, model, archivePolicyEventID, archiveTurnStarted); record != nil {
+				h.convArchiver.enqueue(*record)
 			}
 			// Committed completed/incomplete responses can be continuation history.
 			// Failed attempts and locally blocked/unwritable replays leave no cache.

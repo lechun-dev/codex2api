@@ -80,7 +80,7 @@ func main() {
 		log.Fatalf("数据库初始化失败: %v", err)
 	}
 	defer db.Close()
-	if cfg.ConversationRecording {
+	{
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		err := db.EnsureConversationRecords(ctx)
 		cancel()
@@ -532,16 +532,13 @@ func main() {
 		log.Printf("API Key 归属人邮箱列初始化失败: %v", err)
 	}
 
-	// 会话存档：开关打开时建表/补列并启动按天清理；关闭时零开销。
-	if cfg.ConversationRecording {
-		if err := db.EnsureConversationRecords(backgroundCtx); err != nil {
-			log.Printf("会话存档建表失败: %v", err)
-		} else if err := db.EnsureConversationArchiveSchema(backgroundCtx); err != nil {
-			log.Printf("会话存档补列失败: %v", err)
-		}
-		StartConversationArchiveRetention(backgroundCtx, db, cfg.ConversationRetentionDays)
-		log.Printf("会话存档已启用（保留 %d 天，0 表示永久）", cfg.ConversationRetentionDays)
+	// 会话存档始终开启，永久保留。
+	if err := db.EnsureConversationRecords(backgroundCtx); err != nil {
+		log.Printf("会话存档建表失败: %v", err)
+	} else if err := db.EnsureConversationArchiveSchema(backgroundCtx); err != nil {
+		log.Printf("会话存档补列失败: %v", err)
 	}
+	log.Printf("会话存档已启用（永久保留）")
 
 	// 内部调用通道（lechun-tools/AI）：与 sub2api 的 internal_identity 共用同一套头
 	// 与共享密钥，未启用或密钥为空时不注册路由。

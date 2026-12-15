@@ -1575,7 +1575,7 @@ func NewHandler(store *auth.Store, db *database.DB, cfg *config.Config, deviceCf
 		convRecorder: newConversationRecorder(db),
 		apiKeyGate:   newAPIKeyConcurrencyLimiter(),
 	}
-	if cfg != nil && cfg.ConversationRecording {
+	if cfg != nil {
 		handler.convArchiver = newConversationArchiver(db, cfg.ConversationArchiveExclude)
 	}
 	handler.liveStore = newLiveCallStore(handler)

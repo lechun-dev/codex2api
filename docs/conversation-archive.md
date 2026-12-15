@@ -14,17 +14,13 @@
 | 体积上限 | 请求体 1 MiB、响应体 4 MiB、单条文本 64K 字符；超限截断并置 `truncated=true` |
 | 写入方式 | 异步单协程队列（容量 1024），队列满直接丢弃并计数；**绝不阻塞请求** |
 | token 用量 | 从响应（含 SSE 末尾 usage 帧）解析 `input_tokens`/`output_tokens` |
-| 保留策略 | 默认 90 天，每 24h 分批清理；`0` 表示永久保留 |
+| 保留策略 | 永久保留，不自动清理 |
 
-> 默认**关闭**。开启后落库的是用户原文，属于敏感数据，请同时确认保留天数与访问控制。
+> 存档**始终开启**，没有关闭开关，也没有保留天数限制；落库的是用户原文，属于敏感数据，请做好访问控制。
 
-## 2. 启用
+## 2. 配置
 
 ```dotenv
-# 开启归档（默认 false）
-CODEX_CONVERSATION_RECORDING_ENABLED=true
-# 保留天数，0 = 永久
-CODEX_CONVERSATION_RETENTION_DAYS=90
 # 排除项：命中的请求完全不采集（可留空）
 CODEX_CONVERSATION_EXCLUDE=machine:92217c0d-827d-4af6-845e-dbe2d49b693e
 # 给 AI/lechun-tools 的内部接口：与 sub2api 共用同一套签名头与共享密钥
@@ -33,7 +29,7 @@ INTERNAL_IDENTITY_SECRET=请换成与 sub2api 相同的随机长密钥
 INTERNAL_IDENTITY_MAX_SKEW_SECONDS=300
 ```
 
-启动时会自动建表/补列（`conversation_records.stream/truncated`、`api_keys.owner_email`），可重复执行。
+会话记录始终开启；启动时会自动建表/补列（`conversation_records.stream/truncated`、`api_keys.owner_email`），可重复执行。
 
 ## 2.1 排除项（`CODEX_CONVERSATION_EXCLUDE`）
 

@@ -21,7 +21,7 @@ func TestResponsesWebSocketArchivesFinalReply(t *testing.T) {
 	t.Cleanup(func() { WebsocketExecuteFunc = previousExec })
 
 	sse := "data: {\"type\":\"response.output_text.delta\",\"delta\":\"final answer\"}\n\n" +
-		"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_ws_archive_test\",\"model\":\"gpt-5.5\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"final answer\"}]}],\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}}\n\n"
+		"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_ws_archive_test\",\"model\":\"gpt-5.5\",\"output\":[]}}\n\n"
 	WebsocketExecuteFunc = func(context.Context, *auth.Account, []byte, string, string, string, *DeviceProfileConfig, http.Header, string) (*http.Response, error) {
 		return &http.Response{
 			StatusCode: http.StatusOK,

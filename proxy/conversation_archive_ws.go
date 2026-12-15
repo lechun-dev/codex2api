@@ -11,7 +11,7 @@ import (
 
 // buildResponsesWebSocketConversationRecord 从一次 Responses WebSocket 轮次构造会话存档。
 // 只保存最终可见的助手文本；thinking / 工具调用 / 纯工具轮次不落库。
-func (h *Handler) buildResponsesWebSocketConversationRecord(c *gin.Context, rawBody, completedPayload []byte, model, policyEventID string, started time.Time) *database.ConversationRecordInput {
+func (h *Handler) buildResponsesWebSocketConversationRecord(c *gin.Context, rawBody, completedPayload []byte, assistantDelta, model, policyEventID string, started time.Time) *database.ConversationRecordInput {
 	if h == nil || h.convArchiver == nil || c == nil || len(completedPayload) == 0 {
 		return nil
 	}
@@ -19,7 +19,10 @@ func (h *Handler) buildResponsesWebSocketConversationRecord(c *gin.Context, rawB
 	if !response.Exists() {
 		return nil
 	}
-	assistant := strings.TrimSpace(responsesOutputText(response.Get("output")))
+	assistant := strings.TrimSpace(assistantDelta)
+	if assistant == "" {
+		assistant = strings.TrimSpace(responsesOutputText(response.Get("output")))
+	}
 	if assistant == "" {
 		return nil
 	}

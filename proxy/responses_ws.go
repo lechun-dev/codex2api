@@ -1280,6 +1280,7 @@ func (h *Handler) streamResponsesWSUpstream(
 	var terminalFailureClientPayload []byte
 	var preContentErrorCandidate []byte
 	var completedResponsePayload []byte
+	var archiveAssistantText strings.Builder
 	responseModelObserver := &upstreamResponseModelObserver{}
 	outputCollector := newResponseOutputCollector()
 	emptyIncomplete := &emptyIncompleteTracker{}
@@ -1344,7 +1345,7 @@ func (h *Handler) streamResponsesWSUpstream(
 			if options != nil && options.onResponseCompleted != nil && gjson.GetBytes(completedResponsePayload, "type").String() == "response.completed" {
 				options.onResponseCompleted(append([]byte(nil), completedResponsePayload...))
 			}
-			if record := h.buildResponsesWebSocketConversationRecord(c, archiveRawBody, completedResponsePayload, model, archivePolicyEventID, archiveTurnStarted); record != nil {
+			if record := h.buildResponsesWebSocketConversationRecord(c, archiveRawBody, completedResponsePayload, archiveAssistantText.String(), model, archivePolicyEventID, archiveTurnStarted); record != nil {
 				h.convArchiver.enqueue(*record)
 			}
 			// Committed completed/incomplete responses can be continuation history.
@@ -1455,6 +1456,7 @@ func (h *Handler) streamResponsesWSUpstream(
 				replayInput.setAccount(account)
 			}
 			completedResponsePayload = nil
+			archiveAssistantText.Reset()
 			outputCollector = newResponseOutputCollector()
 			emptyIncomplete = &emptyIncompleteTracker{}
 			responseModelObserver = &upstreamResponseModelObserver{}
@@ -1494,7 +1496,9 @@ func (h *Handler) streamResponsesWSUpstream(
 			preContentErrorCandidate = nil
 		}
 		if eventType == "response.output_text.delta" {
-			deltaCharCount += len(parsed.Get("delta").String())
+			delta := parsed.Get("delta").String()
+			deltaCharCount += len(delta)
+			archiveAssistantText.WriteString(delta)
 		}
 		if image, ok := extractImageFromOutputItemDone(data, model); ok {
 			imageLogInfo = mergeImageUsageLogInfo(imageLogInfo, imageUsageLogInfoFromImage(image))

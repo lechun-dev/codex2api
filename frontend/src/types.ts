@@ -4179,6 +4179,8 @@ export interface APIKeyLimits {
   disable_image_generation?: boolean
   /** 图片工具策略：""/"allow" 放行、"strip" 剥离后继续文本请求、"block" 命中即 403。 */
   image_generation_policy?: "allow" | "strip" | "block"
+  /** 仅允许访问生图工作台（/api/image-studio）；其他客户端接口返回 403。 */
+  image_studio_only?: boolean
   /** /v1/chat/completions 端点策略："" 跟随全局设置、"allow" 显式允许、"block" 禁止（403）。 */
   chat_completions_policy?: "allow" | "block"
   upstream_channel?: UpstreamChannel

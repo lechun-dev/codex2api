@@ -52,5 +52,9 @@ func (h *Handler) publicAPIKeyUsageRow(c *gin.Context, ctx context.Context) *dat
 		writeError(c, http.StatusUnauthorized, "API Key 已停用")
 		return nil
 	}
+	if row.Limits.ImageStudioOnly {
+		writeError(c, http.StatusForbidden, "该 API Key 仅允许访问生图工作台")
+		return nil
+	}
 	return row
 }

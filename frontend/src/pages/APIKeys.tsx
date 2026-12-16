@@ -171,6 +171,7 @@ interface LimitsFormState {
   tokenLimitDaily: string;
   tokenLimitDailyUnit: TokenLimitUnit;
   imageGenerationPolicy: ImageGenerationPolicy;
+  imageStudioOnly: boolean;
   chatCompletionsPolicy: ChatCompletionsPolicy;
   allowLive: boolean;
   externalScheduler: boolean;
@@ -296,6 +297,7 @@ const emptyLimitsForm: LimitsFormState = {
   tokenLimit30d: "",
   tokenLimit30dUnit: "token",
   imageGenerationPolicy: "allow",
+  imageStudioOnly: false,
   chatCompletionsPolicy: "inherit",
   allowLive: false,
   externalScheduler: false,
@@ -2730,6 +2732,16 @@ export default function APIKeys() {
                 })
               }
             />
+            <LimitSwitchField
+              label={t("apiKeys.limits.imageStudioOnly")}
+              hint={t("apiKeys.limits.imageStudioOnlyHint")}
+              checked={createForm.limits.imageStudioOnly}
+              onCheckedChange={(imageStudioOnly) =>
+                updateCreateForm({
+                  limits: { ...createForm.limits, imageStudioOnly },
+                })
+              }
+            />
 
             <div className="grid gap-4 sm:grid-cols-2">
               <FormField
@@ -3055,6 +3067,19 @@ export default function APIKeys() {
                               limits: {
                                 ...editForm.limits,
                                 externalScheduler,
+                              },
+                            })
+                          }
+                        />
+                        <LimitSwitchField
+                          label={t("apiKeys.limits.imageStudioOnly")}
+                          hint={t("apiKeys.limits.imageStudioOnlyHint")}
+                          checked={editForm.limits.imageStudioOnly}
+                          onCheckedChange={(imageStudioOnly) =>
+                            updateEditForm({
+                              limits: {
+                                ...editForm.limits,
+                                imageStudioOnly,
                               },
                             })
                           }
@@ -3539,6 +3564,7 @@ function limitsFromAPIKey(limits: APIKeyLimits | undefined): LimitsFormState {
     tokenLimitDaily: tokenDaily.value,
     tokenLimitDailyUnit: tokenDaily.unit,
     imageGenerationPolicy: resolveImageGenerationPolicy(limits),
+    imageStudioOnly: Boolean(limits.image_studio_only),
     chatCompletionsPolicy: resolveChatCompletionsPolicy(limits),
     allowLive: Boolean(limits.allow_live),
     externalScheduler: Boolean(limits.external_scheduler),
@@ -3824,6 +3850,7 @@ function limitsFormToPayload(
       form.imageGenerationPolicy === "allow"
         ? undefined
         : form.imageGenerationPolicy,
+    image_studio_only: form.imageStudioOnly || undefined,
     // 兼容旧字段：block 时同步置位，其余留空由后端按 policy 归一。
     disable_image_generation:
       form.imageGenerationPolicy === "block" || undefined,
@@ -4188,6 +4215,7 @@ function LimitsEditor({
     value.scopeLimits.length > 0 ||
     value.modelRequestLimits.length > 0 ||
     value.imageGenerationPolicy !== "allow" ||
+    value.imageStudioOnly ||
     value.chatCompletionsPolicy !== "inherit";
   const [open, setOpen] = useState(hasAny || !!expanded);
   const tokenUnitOptions = useMemo(

@@ -2128,6 +2128,9 @@ type APIKeyLimits struct {
 	// 保留为向后兼容字段：新配置改用 ImageGenerationPolicy；未设 policy 时该 bool=true
 	// 等价于 policy=block（见 ResolveImageGenerationPolicy）。
 	DisableImageGeneration bool `json:"disable_image_generation,omitempty"`
+	// ImageStudioOnly 为 true 时，该 Key 只能访问生图工作台（/api/image-studio）
+	// 的接口；其他客户端/模型接口一律 403。
+	ImageStudioOnly bool `json:"image_studio_only,omitempty"`
 	// ImageGenerationPolicy 控制该 Key 遇到 Codex 图片工具能力时的处理策略：
 	//   - ""/allow: 正常放行(默认行为)
 	//   - strip:    剥离图片工具声明后作为普通文本请求继续转发上游(不返回 403)
@@ -2276,6 +2279,7 @@ func (l APIKeyLimits) IsZero() bool {
 		l.TokenLimit5h == 0 && l.TokenLimit7d == 0 && l.TokenLimit30d == 0 && l.TokenLimitDaily == 0 &&
 		len(l.ScopeLimits) == 0 && len(l.ModelRequestLimits) == 0 &&
 		!l.DisableImageGeneration &&
+		!l.ImageStudioOnly &&
 		!l.AutoCompactOnOverflow &&
 		!l.AllowLive &&
 		!l.ExternalScheduler &&

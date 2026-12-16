@@ -9409,6 +9409,7 @@ func sanitizeAPIKeyLimits(in database.APIKeyLimits) database.APIKeyLimits {
 		TokenLimit30d:          maxInt64(in.TokenLimit30d, 0),
 		TokenLimitDaily:        maxInt64(in.TokenLimitDaily, 0),
 		DisableImageGeneration: in.DisableImageGeneration,
+		ImageStudioOnly:        in.ImageStudioOnly,
 		ImageGenerationPolicy:  sanitizeImageGenerationPolicy(in),
 		ChatCompletionsPolicy:  in.ResolveChatCompletionsPolicy(),
 		AutoCompactOnOverflow:  in.AutoCompactOnOverflow,

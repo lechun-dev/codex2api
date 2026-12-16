@@ -7041,6 +7041,8 @@
       "allowLiveHint": "/v1/live および Codex realtime/calls の呼び出しを許可します。長時間セッションの同時実行数を消費します。",
       "externalScheduler": "外部スケジューラモード",
       "externalSchedulerHint": "外部スケジューラでアカウントを選択します。すべてのリクエストで X-Codex2API-Account-ID ヘッダーにアカウントを指定する必要があり、ゲートウェイはそのアカウント上でのみ実行します（フェイルオーバーやリトライ、クールダウン・同時実行数による拒否は行いません）。現在 /v1/responses（HTTP/SSE）、/v1/chat/completions、/v1/messages に対応しており、その他の実行エンドポイントは拒否されます。",
+      "imageStudioOnly": "画像スタジオ専用",
+      "imageStudioOnlyHint": "有効にすると、このキーは画像スタジオ（/image-studio）とそのエンドポイントのみ利用できます。その他の /v1 モデル、チャット、Responses、Images などのクライアントエンドポイントはすべて 403 を返します。",
       "rpm": "1分あたりのリクエスト数",
       "rpmSuffix": "/分",
       "rpd": "1日あたりのリクエスト数",

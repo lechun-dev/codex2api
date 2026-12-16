@@ -3673,6 +3673,10 @@ func (h *Handler) authMiddlewareWithQuotaRead(allowQuotaRead bool) gin.HandlerFu
 		c.Set(contextAPIKeyName, strings.TrimSpace(apiKeyRow.Name))
 		c.Set(contextAPIKeyMasked, security.MaskAPIKey(apiKeyRow.Key))
 		c.Set(contextAPIKeyRow, apiKeyRow)
+		if rejectImageStudioOnlyIngress(c, apiKeyRow) {
+			c.Abort()
+			return
+		}
 		if rejectExternalSchedulerIngress(c, apiKeyRow) {
 			c.Abort()
 			return

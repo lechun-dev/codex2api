@@ -7041,6 +7041,8 @@
       "allowLiveHint": "允許呼叫 /v1/live 與 Codex realtime/calls，並佔用長工作階段並發。",
       "externalScheduler": "外部排程模式",
       "externalSchedulerHint": "由外部排程器選號：每個請求必須使用 X-Codex2API-Account-ID 請求標頭指定帳號，閘道器僅在該帳號上執行，不換號、不重試，也不會因冷卻或並發而拒絕。目前支援 /v1/responses（HTTP/SSE）、/v1/chat/completions 與 /v1/messages，其餘執行端點將被拒絕。",
+      "imageStudioOnly": "僅允許生圖工作台",
+      "imageStudioOnlyHint": "開啟後此 Key 只能存取生圖工作台（/image-studio）及其介面；所有 /v1 模型、聊天、Responses、Images 等客戶端介面皆會回傳 403。",
       "rpm": "每分鐘請求數",
       "rpmSuffix": "/min",
       "rpd": "每天請求數",

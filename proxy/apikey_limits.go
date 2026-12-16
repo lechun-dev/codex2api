@@ -587,3 +587,21 @@ func (h *Handler) writeAPIKeyLimitCache(ctx context.Context, key string, usage *
 	}
 	_ = h.cache.SetRuntime(ctx, apiKeyLimitsCacheNamespace, key, raw, ttl)
 }
+
+// rejectImageStudioOnlyIngress 限制 image_studio_only Key 只能调用生图工作台接口。
+// 工作台页面和接口都在 /api/image-studio 下；/v1/* 等客户端接口一律拒绝。
+func rejectImageStudioOnlyIngress(c *gin.Context, row *database.APIKeyRow) bool {
+	if c == nil || c.Request == nil || row == nil || !row.Limits.ImageStudioOnly {
+		return false
+	}
+	route := strings.TrimSpace(c.FullPath())
+	if route == "" {
+		route = strings.TrimSpace(c.Request.URL.Path)
+	}
+	if route == "/api/image-studio" || strings.HasPrefix(route, "/api/image-studio/") {
+		return false
+	}
+	writeOpenAICodedError(c, http.StatusForbidden, "image_studio_only",
+		"This API key is restricted to the Image Studio and cannot be used with other clients or endpoints.")
+	return true
+}

@@ -46,6 +46,9 @@ verify:frontend:
 verify:backend:
   stage: verify
   image: docker.m.daocloud.io/library/golang:1.26.12
+  needs:
+    - job: verify:frontend
+      artifacts: true
   cache:
     key: go-modules
     paths:

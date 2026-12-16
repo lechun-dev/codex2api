@@ -1,0 +1,171 @@
+stages:
+  - verify
+  - build
+  - deploy
+
+variables:
+  GIT_DEPTH: "20"
+  GOPROXY: "https://goproxy.cn,direct"
+  GOSUMDB: "sum.golang.google.cn"
+  GOMODCACHE: "$CI_PROJECT_DIR/.cache/go-mod"
+  GOCACHE: "$CI_PROJECT_DIR/.cache/go-build"
+  DEPLOY_TOOLS_IMAGE: registry.lechun.cc/platform-templates/gitlab-ci-templates/deploy-tools:1.0.0
+  DEPLOY_HOST: "47.237.8.197"
+  DEPLOY_DIR: "/deploy/codex2api"
+  SERVICE_NAME: "codex2api"
+
+default:
+  interruptible: true
+
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS'
+      when: never
+    - if: '$CI_COMMIT_BRANCH'
+    - if: '$CI_COMMIT_TAG'
+
+verify:frontend:
+  stage: verify
+  image: node:22-alpine
+  before_script:
+    - cd frontend
+  script:
+    - npm ci --no-audit --no-fund
+    - npm run build
+    - npm run typecheck
+  artifacts:
+    paths:
+      - frontend/dist
+    expire_in: 1 day
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH'
+    - if: '$CI_COMMIT_TAG'
+
+verify:backend:
+  stage: verify
+  image: golang:1.26.12
+  cache:
+    key: go-modules
+    paths:
+      - .cache/go-mod
+      - .cache/go-build
+  before_script:
+    - bash .github/scripts/check-conversation-archive.sh
+  script:
+    - go test ./...
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH'
+    - if: '$CI_COMMIT_TAG'
+
+verify:mysql56:
+  stage: verify
+  image: golang:1.26.12
+  services:
+    - name: mysql:5.6
+      alias: mysql
+  variables:
+    MYSQL_ROOT_PASSWORD: test-only
+    MYSQL_DATABASE: codex2api_test
+    CODEX2API_MYSQL_TEST_DSN: "root:test-only@tcp(mysql:3306)/codex2api_test?parseTime=true&charset=utf8mb4&loc=UTC"
+    CODEX2API_TEST_MYSQL_DSN: "root:test-only@tcp(mysql:3306)/codex2api_test?parseTime=true&charset=utf8mb4&loc=UTC"
+  before_script:
+    - |
+      for i in $(seq 1 60); do
+        if (echo > /dev/tcp/mysql/3306) >/dev/null 2>&1; then exit 0; fi
+        sleep 2
+      done
+      echo "MySQL 5.6 service did not become ready" >&2
+      exit 1
+  script:
+    - go test -count=1 ./database -run 'TestMySQL.*Integration|TestAPIKeyAuthRevisionMySQL'
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH'
+    - if: '$CI_COMMIT_TAG'
+
+build:binary:
+  stage: build
+  image: golang:1.26.12
+  needs:
+    - job: verify:frontend
+      artifacts: true
+    - verify:backend
+    - verify:mysql56
+  script:
+    - test -d frontend/dist
+    - mkdir -p build
+    - CGO_ENABLED=0 GOOS=linux GOARCH="${TARGET_GOARCH:-amd64}" go build -trimpath -ldflags="-s -w" -o build/codex2api .
+    - file build/codex2api
+  artifacts:
+    paths:
+      - build/codex2api
+    expire_in: 14 days
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - if: '$CI_COMMIT_TAG'
+
+deploy:binary:
+  stage: deploy
+  image: "$DEPLOY_TOOLS_IMAGE"
+  needs:
+    - job: build:binary
+      artifacts: true
+  environment:
+    name: production
+    url: https://codexapi.lechun.cc
+  resource_group: codex2api-production
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CODEXPROXYNEW_DEPLOY_SSH_KEY'
+      when: manual
+    - if: '$CI_COMMIT_TAG && $CODEXPROXYNEW_DEPLOY_SSH_KEY'
+      when: manual
+  before_script:
+    - |
+      set -eu
+      test -n "${CODEXPROXYNEW_DEPLOY_SSH_KEY:-}"
+      test -n "${CODEXPROXYNEW_DEPLOY_USER:-}"
+      test -f build/codex2api
+      mkdir -p ~/.ssh
+      chmod 700 ~/.ssh
+      printf '%s\n' "$CODEXPROXYNEW_DEPLOY_SSH_KEY" | tr -d '\r' > ~/.ssh/id_codexproxynew
+      chmod 600 ~/.ssh/id_codexproxynew
+      : > ~/.ssh/known_hosts
+      if [ -n "${CODEXPROXYNEW_SSH_KNOWN_HOSTS:-}" ]; then
+        printf '%s\n' "$CODEXPROXYNEW_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+      fi
+      if ! ssh-keygen -F "$DEPLOY_HOST" -f ~/.ssh/known_hosts >/dev/null 2>&1; then
+        printf '%s %s\n' "$DEPLOY_HOST" 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOTi8KskrvQPQdWYslNorfLxpEZzmbJ7NFvv7HsJRpN7' >> ~/.ssh/known_hosts
+      fi
+      chmod 600 ~/.ssh/known_hosts
+  script:
+    - |
+      set -euo pipefail
+      remote="$CODEXPROXYNEW_DEPLOY_USER@$DEPLOY_HOST"
+      ssh_opts=(
+        -i ~/.ssh/id_codexproxynew
+        -o BatchMode=yes
+        -o IdentitiesOnly=yes
+        -o ConnectionAttempts=1
+        -o ConnectTimeout=20
+        -o ServerAliveInterval=15
+        -o ServerAliveCountMax=3
+        -o StrictHostKeyChecking=yes
+      )
+      release="$DEPLOY_DIR/releases/${CI_PIPELINE_IID}-${CI_COMMIT_SHORT_SHA}"
+      ssh "${ssh_opts[@]}" "$remote" "mkdir -p '$release' '$DEPLOY_DIR/shared'"
+      scp -C "${ssh_opts[@]}" build/codex2api "$remote:$release/codex2api"
+      ssh "${ssh_opts[@]}" "$remote" "
+        set -eu
+        test -f '$DEPLOY_DIR/shared/.env'
+        chmod 755 '$release/codex2api'
+        ln -sfn '$release' '$DEPLOY_DIR/current'
+        sudo -n systemctl restart '$SERVICE_NAME'
+        systemctl is-active --quiet '$SERVICE_NAME'
+      "
+      if [ -n "${CODEXPROXYNEW_HEALTHCHECK_URL:-}" ]; then
+        curl -fsS --max-time 15 "$CODEXPROXYNEW_HEALTHCHECK_URL"
+      fi
+      echo "deployed $release"

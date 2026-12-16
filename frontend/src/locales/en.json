@@ -7152,7 +7152,7 @@
       "externalScheduler": "External scheduler mode",
       "externalSchedulerHint": "An external scheduler picks accounts: every request must name one in the X-Codex2API-Account-ID header, and the gateway runs it only there, with no failover, no retries, and no cooldown or concurrency rejections. Supports /v1/responses (HTTP/SSE), /v1/chat/completions and /v1/messages for now; other execution endpoints are refused.",
       "imageStudioOnly": "Image Studio only",
-      "imageStudioOnlyHint": "When enabled, this key can only access the Image Studio portal (/image-studio) and its endpoints; all other client endpoints such as /v1 models, chat, Responses, and Images return 403.",
+      "imageStudioOnlyHint": "When checked, this key can only access the Image Studio portal (/image-studio) and its endpoints; other client endpoints return 403. When unchecked, all interfaces remain available.",
       "rpm": "Requests per minute",
       "rpmSuffix": "/min",
       "rpd": "Requests per day",

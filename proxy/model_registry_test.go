@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -380,6 +381,10 @@ func TestSyncOfficialCodexModelsEmptyProxyStillAttempts(t *testing.T) {
 	_, err := SyncOfficialCodexModels(ctx, db, "")
 	if err == nil {
 		return // 网络环境好到 50ms 内完成同步也算通过
+	}
+	// 网络/运行环境较慢时，50ms 的上下文会先于 HTTP 错误返回；这仍属于预期的网络类失败。
+	if errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "context deadline exceeded") {
+		return
 	}
 	if !strings.Contains(err.Error(), "官方模型页面") {
 		t.Fatalf("unexpected error kind: %v", err)

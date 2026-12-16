@@ -27,7 +27,7 @@ workflow:
 
 verify:frontend:
   stage: verify
-  image: node:22-alpine
+  image: docker.m.daocloud.io/library/node:22-alpine
   before_script:
     - cd frontend
   script:
@@ -45,7 +45,7 @@ verify:frontend:
 
 verify:backend:
   stage: verify
-  image: golang:1.26.12
+  image: docker.m.daocloud.io/library/golang:1.26.12
   cache:
     key: go-modules
     paths:
@@ -62,9 +62,9 @@ verify:backend:
 
 verify:mysql56:
   stage: verify
-  image: golang:1.26.12
+  image: docker.m.daocloud.io/library/golang:1.26.12
   services:
-    - name: mysql:5.6
+    - name: docker.m.daocloud.io/library/mysql:5.6
       alias: mysql
   variables:
     MYSQL_ROOT_PASSWORD: test-only
@@ -88,7 +88,7 @@ verify:mysql56:
 
 build:binary:
   stage: build
-  image: golang:1.26.12
+  image: docker.m.daocloud.io/library/golang:1.26.12
   needs:
     - job: verify:frontend
       artifacts: true

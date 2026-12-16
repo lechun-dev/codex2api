@@ -74,7 +74,6 @@ build:binary:
     - test -d frontend/dist
     - mkdir -p build
     - CGO_ENABLED=0 GOOS=linux GOARCH="${TARGET_GOARCH:-amd64}" go build -trimpath -ldflags="-s -w" -o build/codex2api .
-    - file build/codex2api
   artifacts:
     paths:
       - build/codex2api

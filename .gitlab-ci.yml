@@ -27,7 +27,7 @@ workflow:
 
 verify:frontend:
   stage: verify
-  image: docker.m.daocloud.io/library/node:22-alpine
+  image: node:22-bookworm
   before_script:
     - cd frontend
   script:
@@ -45,7 +45,7 @@ verify:frontend:
 
 verify:backend:
   stage: verify
-  image: docker.m.daocloud.io/library/golang:1.26.12
+  image: golang:1.27.3
   needs:
     - job: verify:frontend
       artifacts: true
@@ -63,40 +63,13 @@ verify:backend:
     - if: '$CI_COMMIT_BRANCH'
     - if: '$CI_COMMIT_TAG'
 
-verify:mysql56:
-  stage: verify
-  image: docker.m.daocloud.io/library/golang:1.26.12
-  services:
-    - name: docker.m.daocloud.io/library/mysql:5.6
-      alias: mysql
-  variables:
-    MYSQL_ROOT_PASSWORD: test-only
-    MYSQL_DATABASE: codex2api_test
-    CODEX2API_MYSQL_TEST_DSN: "root:test-only@tcp(mysql:3306)/codex2api_test?parseTime=true&charset=utf8mb4&loc=UTC"
-    CODEX2API_TEST_MYSQL_DSN: "root:test-only@tcp(mysql:3306)/codex2api_test?parseTime=true&charset=utf8mb4&loc=UTC"
-  before_script:
-    - |
-      for i in $(seq 1 60); do
-        if (echo > /dev/tcp/mysql/3306) >/dev/null 2>&1; then exit 0; fi
-        sleep 2
-      done
-      echo "MySQL 5.6 service did not become ready" >&2
-      exit 1
-  script:
-    - go test -count=1 ./database -run 'TestMySQL.*Integration|TestAPIKeyAuthRevisionMySQL'
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-    - if: '$CI_COMMIT_BRANCH'
-    - if: '$CI_COMMIT_TAG'
-
 build:binary:
   stage: build
-  image: docker.m.daocloud.io/library/golang:1.26.12
+  image: golang:1.27.3
   needs:
     - job: verify:frontend
       artifacts: true
     - verify:backend
-    - verify:mysql56
   script:
     - test -d frontend/dist
     - mkdir -p build

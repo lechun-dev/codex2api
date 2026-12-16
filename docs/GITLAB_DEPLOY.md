@@ -6,9 +6,10 @@ codex2api 的 GitLab 仓库为 `lechun/backend/codex2api`，发布流水线定�
 
 1. `verify:frontend`：构建前端、类型检查，并保留 `frontend/dist`
 2. `verify:backend`：执行会话存档保护检查与 Go 测试
-3. `verify:mysql56`：使用 MySQL 5.6 服务容器执行数据库集成测试
-4. `build:binary`：构建 Linux amd64 二进制
-5. `deploy:binary`：手动触发，按 release 目录发布到 codexProxyNew 并重启 systemd 服务
+3. `build:binary`：构建 Linux amd64 二进制
+4. `deploy:binary`：手动触发，按 release 目录发布到 codexProxyNew 并重启 systemd 服务
+
+MySQL 5.6 集成测试目前仍由 GitHub Actions 执行；GitLab 共享 Runner 拉取 `mysql:5.6` 镜像不稳定，暂未纳入 GitLab 必需阶段。
 
 ## 需要的 GitLab 变量
 

@@ -1,0 +1,71 @@
+name: Setup codexProxyNew GitLab deploy key
+
+on:
+  workflow_dispatch:
+    inputs:
+      public_key:
+        description: SSH public key to append for the deploy user
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      DEPLOY_HOST: 47.237.8.197
+      DEPLOY_HOST_PUBLIC_KEY: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOTi8KskrvQPQdWYslNorfLxpEZzmbJ7NFvv7HsJRpN7
+    steps:
+      - name: Validate public key
+        env:
+          PUBLIC_KEY: ${{ inputs.public_key }}
+        run: |
+          set -euo pipefail
+          [[ "$PUBLIC_KEY" == ssh-ed25519\ * ]] || { echo "Only ssh-ed25519 keys are allowed" >&2; exit 1; }
+          [[ "$PUBLIC_KEY" != *$'\n'* && "$PUBLIC_KEY" != *$'\r'* ]] || { echo "Public key must be one line" >&2; exit 1; }
+      - name: Install SSH key
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.CODEXPROXYNEW_DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.CODEXPROXYNEW_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          test -n "$DEPLOY_SSH_KEY"
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          : > ~/.ssh/known_hosts
+          if [ -n "${DEPLOY_KNOWN_HOSTS:-}" ]; then
+            printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          fi
+          if ! ssh-keygen -F "$DEPLOY_HOST" -f ~/.ssh/known_hosts >/dev/null; then
+            printf '%s %s\n' "$DEPLOY_HOST" "$DEPLOY_HOST_PUBLIC_KEY" >> ~/.ssh/known_hosts
+          fi
+          chmod 600 ~/.ssh/known_hosts
+      - name: Append public key for deploy user
+        env:
+          DEPLOY_USER: ${{ secrets.CODEXPROXYNEW_DEPLOY_USER }}
+          PUBLIC_KEY: ${{ inputs.public_key }}
+        run: |
+          set -euo pipefail
+          test -n "$DEPLOY_USER"
+          encoded="$(printf '%s' "$PUBLIC_KEY" | base64 -w0)"
+          ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=20 -o StrictHostKeyChecking=yes "$DEPLOY_USER@$DEPLOY_HOST" "
+            set -eu
+            umask 077
+            mkdir -p ~/.ssh
+            chmod 700 ~/.ssh
+            touch ~/.ssh/authorized_keys
+            chmod 600 ~/.ssh/authorized_keys
+            cp -p ~/.ssh/authorized_keys ~/.ssh/authorized_keys.bak.\$(date +%s)
+            key=\$(printf '%s' '$encoded' | base64 -d)
+            if grep -qxF \"\$key\" ~/.ssh/authorized_keys; then
+              echo already-present
+            else
+              printf '%s\n' \"\$key\" >> ~/.ssh/authorized_keys
+              echo added
+            fi
+          "

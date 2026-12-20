@@ -326,3 +326,39 @@ func TestConversationArchiveExcludesAPIKey(t *testing.T) {
 		t.Fatalf("其它 API Key 应照常归档，实际 %d 条", total)
 	}
 }
+
+func TestConversationArchiveMiddlewareSkipsEmptyOrFailedResponses(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h, db := newArchiveE2EHandler(t)
+	cases := []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{name: "empty-200", status: http.StatusOK, body: "data: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n"},
+		{name: "failed-503", status: http.StatusServiceUnavailable, body: `{"error":{"message":"upstream unavailable"}}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			router := gin.New()
+			router.Use(withCachedBody())
+			router.Use(h.ConversationArchiveMiddleware())
+			router.POST("/v1/responses", func(c *gin.Context) {
+				c.Status(tc.status)
+				_, _ = c.Writer.WriteString(tc.body)
+			})
+			body := []byte(`{"model":"gpt-6.3-astra","input":[{"role":"user","content":"hello"}]}`)
+			req := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
+			req.Header.Set("X-Request-ID", "req-skip-"+tc.name)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != tc.status {
+				t.Fatalf("status = %d, want %d", rec.Code, tc.status)
+			}
+			time.Sleep(150 * time.Millisecond)
+		})
+	}
+	if total := archiveTotal(t, db); total != 0 {
+		t.Fatalf("empty/failed responses should not be archived, got %d records", total)
+	}
+}

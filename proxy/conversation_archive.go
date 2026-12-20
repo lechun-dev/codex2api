@@ -173,7 +173,7 @@ func (h *Handler) ConversationArchiveMiddleware() gin.HandlerFunc {
 
 		// 鉴权失败的请求不归档：内容没有归属人，存下来既没有分析价值，
 		// 也会把未认证的原文写进库。
-		if c.Writer.Status() == http.StatusUnauthorized || c.Writer.Status() == http.StatusForbidden {
+		if c.Writer.Status() < http.StatusOK || c.Writer.Status() >= http.StatusMultipleChoices {
 			return
 		}
 
@@ -203,7 +203,8 @@ func (h *Handler) ConversationArchiveMiddleware() gin.HandlerFunc {
 		if row != nil {
 			apiKeyName = strings.TrimSpace(row.Name)
 		}
-		if requestText == "" && response.text == "" {
+		// 只保存最终可见的助手文本；失败、空回复或纯工具轮次不落库。
+		if response.text == "" {
 			return
 		}
 		sessionID := strings.TrimSpace(resolveConversationSessionIDFromHeaders(c.Request.Header, body))

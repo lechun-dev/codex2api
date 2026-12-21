@@ -273,6 +273,17 @@ func nullableConversationString(value string) interface{} {
 // updates the same row, which is how tool-continuation requests are folded into
 // their originating user interaction.
 func (db *DB) SaveConversationRecord(ctx context.Context, input ConversationRecordInput) error {
+	return db.saveConversationRecord(ctx, input, true)
+}
+
+// InsertConversationRecord stores a new interaction snapshot and never updates
+// an existing row with the same request_id. The archive middleware uses it so
+// one request can not rewrite an older conversation record.
+func (db *DB) InsertConversationRecord(ctx context.Context, input ConversationRecordInput) error {
+	return db.saveConversationRecord(ctx, input, false)
+}
+
+func (db *DB) saveConversationRecord(ctx context.Context, input ConversationRecordInput, updateExisting bool) error {
 	if db == nil {
 		return nil
 	}
@@ -309,7 +320,8 @@ func (db *DB) SaveConversationRecord(ctx context.Context, input ConversationReco
 		args[18] = db.timeArg(*input.CompletedAt)
 	}
 
-	result, err := db.conn.ExecContext(ctx, `
+	if updateExisting {
+		result, err := db.conn.ExecContext(ctx, `
 		UPDATE conversation_records SET
 			session_id=$1,
 			api_key_id=$2,
@@ -333,16 +345,17 @@ func (db *DB) SaveConversationRecord(ctx context.Context, input ConversationReco
 			stream=$21,
 			truncated=$22
 		WHERE request_id=$20
-	`, args...)
-	if err != nil {
-		return err
-	}
-	affected, err := result.RowsAffected()
-	if err == nil && affected > 0 {
-		return nil
+		`, args...)
+		if err != nil {
+			return err
+		}
+		affected, err := result.RowsAffected()
+		if err == nil && affected > 0 {
+			return nil
+		}
 	}
 
-	_, err = db.conn.ExecContext(ctx, `
+	_, err := db.conn.ExecContext(ctx, `
 		INSERT INTO conversation_records (
 			request_id, session_id, api_key_id, api_key_name, client_id, client_ip,
 			response_id, previous_response_id, endpoint, model,
@@ -386,9 +399,10 @@ func (db *DB) SaveConversationRecord(ctx context.Context, input ConversationReco
 		return nil
 	}
 
-	// A second process may have inserted the same request_id between UPDATE and
-	// INSERT. Retry the UPDATE once instead of surfacing a harmless duplicate.
-	retryResult, retryErr := db.conn.ExecContext(ctx, `
+	if updateExisting {
+		// A second process may have inserted the same request_id between UPDATE and
+		// INSERT. Retry the UPDATE once instead of surfacing a harmless duplicate.
+		retryResult, retryErr := db.conn.ExecContext(ctx, `
 			UPDATE conversation_records SET
 				session_id=$1, api_key_id=$2, api_key_name=$3, client_id=$4, client_ip=$5,
 				response_id=$6, previous_response_id=$7, endpoint=$8, model=$9,
@@ -398,12 +412,13 @@ func (db *DB) SaveConversationRecord(ctx context.Context, input ConversationReco
 			stream=$21, truncated=$22
 		WHERE request_id=$20
 	`, args...)
-	if retryErr != nil {
-		return err
-	}
-	retryAffected, retryAffectedErr := retryResult.RowsAffected()
-	if retryAffectedErr == nil && retryAffected > 0 {
-		return nil
+		if retryErr != nil {
+			return err
+		}
+		retryAffected, retryAffectedErr := retryResult.RowsAffected()
+		if retryAffectedErr == nil && retryAffected > 0 {
+			return nil
+		}
 	}
 
 	// MySQL reports zero affected rows when an existing row already contains the

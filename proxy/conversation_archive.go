@@ -25,6 +25,7 @@ import (
 	"github.com/codex2api/config"
 	"github.com/codex2api/database"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/tidwall/gjson"
 )
 
@@ -74,7 +75,7 @@ func (a *conversationArchiver) run() {
 	defer close(a.done)
 	for job := range a.jobs {
 		ctx, cancel := context.WithTimeout(context.Background(), archivePersistTimeout)
-		if err := a.db.SaveConversationRecord(ctx, job); err != nil {
+		if err := a.db.InsertConversationRecord(ctx, job); err != nil {
 			log.Printf("[conversation-archive] 保存失败 request_id=%s: %v", job.RequestID, err)
 		}
 		cancel()
@@ -208,15 +209,25 @@ func (h *Handler) ConversationArchiveMiddleware() gin.HandlerFunc {
 			return
 		}
 		sessionID := strings.TrimSpace(resolveConversationSessionIDFromHeaders(c.Request.Header, body))
+		// Codex 的 guardian/审批/分类会话是内部子请求，不进入用户会话归档。
+		if isInternalConversationSession(sessionID) {
+			return
+		}
+		requestID := requestIDFromContext(c)
+		// 同一 session 的每次请求必须有自己的 request_id。没有请求 ID，或客户端
+		// 拿 session_id 充当 X-Request-ID 时，重新分配唯一 ID，避免多个用户轮次
+		// UPDATE 同一行（会改 created_at 并覆盖旧问题/回复）。
+		if requestID == "" || (sessionID != "" && requestID == sessionID) {
+			requestID = uuid.NewString()
+		}
 		if sessionID == "" {
 			sessionID = strings.TrimSpace(c.GetHeader("X-Request-ID"))
 		}
 		if sessionID == "" {
-			sessionID = requestIDFromContext(c)
+			sessionID = requestID
 		}
-		requestID := requestIDFromContext(c)
-		if requestID == "" {
-			requestID = sessionID
+		if isInternalConversationSession(sessionID) {
+			return
 		}
 		completedAt := time.Now().UTC()
 		archiver.enqueue(database.ConversationRecordInput{
@@ -281,7 +292,18 @@ func requestIDFromContext(c *gin.Context) string {
 	if value := strings.TrimSpace(c.GetHeader("X-Request-ID")); value != "" {
 		return value
 	}
+	if requestContext := api.GetRequestContext(c); requestContext != nil {
+		return strings.TrimSpace(requestContext.RequestID)
+	}
 	return ""
+}
+
+// isInternalConversationSession 判断会话是否属于 Codex 内部的
+// guardian/审批/分类请求；这些请求不应作为用户会话写入存档。
+func isInternalConversationSession(sessionID string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(sessionID))
+	return strings.HasPrefix(normalized, "guardian:") ||
+		strings.HasPrefix(normalized, "guardian-v")
 }
 
 func archiveRequestModel(body []byte, path, protocol string) string {

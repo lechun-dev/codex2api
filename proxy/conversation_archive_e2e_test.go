@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/codex2api/api"
 	"github.com/codex2api/config"
 	"github.com/codex2api/database"
 	"github.com/gin-gonic/gin"
@@ -360,5 +361,162 @@ func TestConversationArchiveMiddlewareSkipsEmptyOrFailedResponses(t *testing.T) 
 	}
 	if total := archiveTotal(t, db); total != 0 {
 		t.Fatalf("empty/failed responses should not be archived, got %d records", total)
+	}
+}
+
+func TestConversationArchiveSkipsGuardianSessions(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h, db := newArchiveE2EHandler(t)
+
+	router := gin.New()
+	router.Use(withCachedBody())
+	router.Use(h.ConversationArchiveMiddleware())
+	router.POST("/v1/chat/completions", func(c *gin.Context) {
+		_, _ = c.Writer.WriteString("data: {\"choices\":[{\"delta\":{\"content\":\"收到\"}}]}\n\n")
+		c.Status(http.StatusOK)
+	})
+
+	for _, sessionID := range []string{"guardian:sess-1", "guardian-v2:sess-2"} {
+		body := []byte(`{"model":"gpt-6-astra","session_id":"` + sessionID + `","messages":[{"role":"user","content":"内部审批"}]}`)
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+		req.Header.Set("X-Request-ID", "req-"+sessionID)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d", rec.Code)
+		}
+	}
+	time.Sleep(200 * time.Millisecond)
+	if total := archiveTotal(t, db); total != 0 {
+		t.Fatalf("guardian sessions should not be archived, got %d records", total)
+	}
+}
+
+func TestConversationArchiveUsesUniqueRequestIDPerTurn(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h, db := newArchiveE2EHandler(t)
+
+	router := gin.New()
+	router.Use(api.RequestContextMiddleware())
+	router.Use(withCachedBody())
+	router.Use(h.ConversationArchiveMiddleware())
+	router.POST("/v1/chat/completions", func(c *gin.Context) {
+		_, _ = c.Writer.WriteString("data: {\"choices\":[{\"delta\":{\"content\":\"收到\"}}]}\n\n")
+		c.Status(http.StatusOK)
+	})
+
+	send := func(content, requestID string) string {
+		t.Helper()
+		body := []byte(`{"model":"gpt-6-astra","session_id":"sess-turn","messages":[{"role":"user","content":"` + content + `"}]}`)
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+		if requestID != "" {
+			req.Header.Set("X-Request-ID", requestID)
+		}
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d", rec.Code)
+		}
+		return rec.Header().Get("X-Request-ID")
+	}
+
+	firstRequestID := send("第一问", "")
+	secondRequestID := send("第二问", "")
+	// X-Request-ID 与 session 相同也不能把多个用户轮次合并到一行。
+	_ = send("第三问", "sess-turn")
+	if firstRequestID == "" || secondRequestID == "" || firstRequestID == secondRequestID {
+		t.Fatalf("RequestContextMiddleware should generate distinct ids: %q %q", firstRequestID, secondRequestID)
+	}
+
+	var records []database.ConversationRecord
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		var err error
+		records, _, err = db.ListConversationArchives(context.Background(), database.ConversationArchiveFilter{}, true)
+		if err == nil && len(records) == 3 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if len(records) != 3 {
+		t.Fatalf("expected 3 records, got %d", len(records))
+	}
+	ids := make(map[string]bool, len(records))
+	seenMessages := make(map[string]bool, len(records))
+	for _, rec := range records {
+		if rec.SessionID != "sess-turn" {
+			t.Fatalf("session_id = %q", rec.SessionID)
+		}
+		if rec.RequestID == "" || rec.RequestID == rec.SessionID {
+			t.Fatalf("request_id must be unique and differ from session: %+v", rec)
+		}
+		if ids[rec.RequestID] {
+			t.Fatalf("duplicate request_id: %q", rec.RequestID)
+		}
+		ids[rec.RequestID] = true
+		seenMessages[rec.UserMessage] = true
+	}
+	if !ids[firstRequestID] || !ids[secondRequestID] {
+		t.Fatalf("archive should use generated request ids: %v", ids)
+	}
+	for _, message := range []string{"第一问", "第二问", "第三问"} {
+		if !seenMessages[message] {
+			t.Fatalf("missing archived user message %q", message)
+		}
+	}
+}
+
+func TestConversationArchiveDoesNotOverwriteExistingRecord(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h, db := newArchiveE2EHandler(t)
+	oldTime := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+	if err := db.SaveConversationRecord(context.Background(), database.ConversationRecordInput{
+		RequestID:        "req-existing",
+		SessionID:        "sess-existing",
+		APIKeyID:         1,
+		APIKeyName:       "test",
+		Endpoint:         "/v1/chat/completions",
+		Model:            "gpt-6-astra",
+		UserMessage:      "原始问题",
+		AssistantMessage: "原始回复",
+		Status:           database.ConversationStatusCompleted,
+		StatusCode:       http.StatusOK,
+		CreatedAt:        oldTime,
+		UpdatedAt:        oldTime,
+	}); err != nil {
+		t.Fatalf("SaveConversationRecord: %v", err)
+	}
+
+	router := gin.New()
+	router.Use(withCachedBody())
+	router.Use(h.ConversationArchiveMiddleware())
+	router.POST("/v1/chat/completions", func(c *gin.Context) {
+		_, _ = c.Writer.WriteString("data: {\"choices\":[{\"delta\":{\"content\":\"新的回复\"}}]}\n\n")
+		c.Status(http.StatusOK)
+	})
+
+	body := []byte(`{"model":"gpt-6-astra","session_id":"sess-new","messages":[{"role":"user","content":"新的问题"}]}`)
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+	req.Header.Set("X-Request-ID", "req-existing")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	time.Sleep(200 * time.Millisecond)
+
+	records, total, err := db.ListConversationArchives(context.Background(), database.ConversationArchiveFilter{RequestID: "req-existing"}, true)
+	if err != nil || total != 1 || len(records) != 1 {
+		t.Fatalf("query existing record: total=%d len=%d err=%v", total, len(records), err)
+	}
+	record := records[0]
+	if record.UserMessage != "原始问题" || record.AssistantMessage != "原始回复" {
+		t.Fatalf("existing record was overwritten: %+v", record)
+	}
+	if !record.CreatedAt.Before(time.Now().Add(-time.Hour)) {
+		t.Fatalf("created_at was rewritten: %v", record.CreatedAt)
+	}
+	if record.SessionID != "sess-existing" {
+		t.Fatalf("session_id changed: %q", record.SessionID)
 	}
 }

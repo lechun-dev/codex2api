@@ -525,6 +525,9 @@ func (r *conversationRecorder) persistTurn(parent context.Context, result conver
 		sessionID = uuid.NewString()
 	}
 	sessionID = normalizeConversationIdentifier(sessionID, 255, "session")
+	if isInternalConversationSession(sessionID) {
+		return
+	}
 
 	if linkedState == nil && result.UserMessage == "" && sessionKnown {
 		ctx, cancel := context.WithTimeout(parent, conversationLookupTimeout)

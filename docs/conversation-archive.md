@@ -8,11 +8,11 @@
 | 项 | 说明 |
 | --- | --- |
 | 采集端点 | `POST /v1/chat/completions`、`/v1/responses`、`/v1/messages`、`/v1beta/models/*`（Gemini 原生） |
-| 不采集 | 图片/视频/实时通道、`/v1/models` 等非推理请求 |
+| 不采集 | 图片/视频/实时通道、`/v1/models` 等非推理请求；Codex 内部 guardian/审批/分类会话（`session_id` 以 `guardian:` 或 `guardian-v` 开头） |
 | 协议 | OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Gemini generateContent，流式与非流式都支持（SSE 自动拼接） |
 | 只存文本 | 图片、附件、`tool_use`/`function_call`、`thinking`/`reasoning` 内容全部丢弃 |
 | 体积上限 | 请求体 1 MiB、响应体 4 MiB、单条文本 64K 字符；超限截断并置 `truncated=true` |
-| 写入方式 | 异步单协程队列（容量 1024），队列满直接丢弃并计数；**绝不阻塞请求** |
+| 写入方式 | 异步单协程队列（容量 1024），队列满直接丢弃并计数；**绝不阻塞请求**；按请求独立 `request_id` 插入新行，不覆盖已有记录 |
 | token 用量 | 从响应（含 SSE 末尾 usage 帧）解析 `input_tokens`/`output_tokens` |
 | 保留策略 | 永久保留，不自动清理 |
 
@@ -57,6 +57,7 @@ CODEX_CONVERSATION_EXCLUDE=machine:92217c0d-827d-4af6-845e-dbe2d49b693e, ip:203.
 - 配置项非法（如 `key:abc`、`ip:not-an-ip`）会让进程启动失败，避免排除项静默失效
 - 命中日志限流为每分钟最多一条：`[conversation-archive] 命中排除项（machine），本次请求不归档`
 - 排除项只影响**新请求**，已落库的历史存档不会删除；需要清理请走管理端/保留策略
+- Codex 内部 guardian/审批/分类会话（`session_id` 前缀 `guardian:` 或 `guardian-v`）始终不写入用户会话存档
 - 如何拿到本机机器码：`~/.codex/.codex-global-state.json` 里的
   `…-installation-id`（Codex Desktop），或抓一次请求看 `X-Codex-Turn-Metadata` 的 `installation_id`
 
@@ -67,8 +68,8 @@ CODEX_CONVERSATION_EXCLUDE=machine:92217c0d-827d-4af6-845e-dbe2d49b693e, ip:203.
 
 | 列 | 说明 |
 | --- | --- |
-| `request_id` | 请求唯一标识（同时作为幂等键，重试会更新同一行） |
-| `session_id` | 会话标识：请求头 `X-Session-Id` → body `session_id` → 兜底 `X-Request-ID` |
+| `request_id` | 请求唯一标识；没有请求 ID 或请求 ID 等于 `session_id` 时，为每个请求分配新的唯一 ID |
+| `session_id` | 会话标识：`Session_id` / `Conversation_id` 头 → body 的会话字段 → 兜底请求上下文 ID |
 | `api_key_id` / `api_key_name` | 调用方 API Key |
 | `owner_email` | **不在存档里存**：查询时 `LEFT JOIN api_keys` 取 `api_keys.owner_email` |
 | `client_id` / `client_ip` | 客户端标识与来源 IP |

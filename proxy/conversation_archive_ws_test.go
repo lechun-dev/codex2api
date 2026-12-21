@@ -59,3 +59,16 @@ func TestBuildResponsesWebSocketConversationRecordUsesDeltaFallback(t *testing.T
 		t.Fatalf("expected delta fallback record, got %#v", record)
 	}
 }
+
+func TestBuildResponsesWebSocketConversationRecordSkipsGuardian(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h := &Handler{convArchiver: &conversationArchiver{}}
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
+
+	rawBody := []byte(`{"type":"response.create","model":"gpt-6-luna","session_id":"guardian-v2:s-1","input":[{"role":"user","content":[{"type":"input_text","text":"hello"}]}]}`)
+	completed := []byte(`{"type":"response.completed","response":{"id":"resp_g","model":"gpt-6-luna","output":[{"type":"message","content":[{"type":"output_text","text":"final answer"}]}],"usage":{"input_tokens":10,"output_tokens":5}}}`)
+	if record := h.buildResponsesWebSocketConversationRecord(c, rawBody, completed, "", "gpt-6-luna", "evt_g", time.Now()); record != nil {
+		t.Fatalf("guardian session should not be archived: %#v", record)
+	}
+}

@@ -77,6 +77,9 @@ func (h *Handler) buildResponsesWebSocketConversationRecord(c *gin.Context, rawB
 	if sessionID == "" {
 		sessionID = requestID
 	}
+	if isInternalConversationSession(sessionID) {
+		return nil
+	}
 
 	status := database.ConversationStatusCompleted
 	if strings.TrimSpace(gjson.GetBytes(completedPayload, "type").String()) == "response.incomplete" {

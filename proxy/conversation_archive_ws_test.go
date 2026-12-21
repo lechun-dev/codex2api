@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/codex2api/database"
 	"github.com/gin-gonic/gin"
 )
 
@@ -33,7 +34,7 @@ func TestBuildResponsesWebSocketConversationRecord(t *testing.T) {
 	}
 }
 
-func TestBuildResponsesWebSocketConversationRecordSkipsToolOnly(t *testing.T) {
+func TestBuildResponsesWebSocketConversationRecordKeepsToolOnlyUserTurn(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	h := &Handler{convArchiver: &conversationArchiver{}}
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -41,8 +42,9 @@ func TestBuildResponsesWebSocketConversationRecordSkipsToolOnly(t *testing.T) {
 
 	rawBody := []byte(`{"type":"response.create","model":"gpt-6-luna","input":[{"role":"user","content":[{"type":"input_text","text":"hello"}]}]}`)
 	completed := []byte(`{"type":"response.completed","response":{"id":"resp_2","model":"gpt-6-luna","output":[{"type":"function_call","name":"shell","arguments":"{}"}]}}`)
-	if record := h.buildResponsesWebSocketConversationRecord(c, rawBody, completed, "", "gpt-6-luna", "evt_2", time.Now()); record != nil {
-		t.Fatalf("tool-only turn should not be archived: %#v", record)
+	record := h.buildResponsesWebSocketConversationRecord(c, rawBody, completed, "", "gpt-6-luna", "evt_2", time.Now())
+	if record == nil || record.UserMessage != "hello" || record.AssistantMessage != "" || record.Status != database.ConversationStatusPartial {
+		t.Fatalf("tool-only user turn should be kept as partial: %#v", record)
 	}
 }
 

@@ -8,11 +8,11 @@
 | 项 | 说明 |
 | --- | --- |
 | 采集端点 | `POST /v1/chat/completions`、`/v1/responses`、`/v1/messages`、`/v1beta/models/*`（Gemini 原生） |
-| 不采集 | 图片/视频/实时通道、`/v1/models` 等非推理请求；Codex 内部 guardian/审批/分类会话（`session_id` 以 `guardian:` 或 `guardian-v` 开头） |
+| 不采集 | 图片/视频/实时通道、`/v1/models` 等非推理请求；Codex 内部 guardian/审批/分类会话（`session_id` 以 `guardian:` 或 `guardian-v` 开头）；上下文压缩/交接提示（`CONTEXT CHECKPOINT COMPACTION`、`Another language model started...`） |
 | 协议 | OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Gemini generateContent，流式与非流式都支持（SSE 自动拼接） |
-| 只存文本 | 图片、附件、`tool_use`/`function_call`、`thinking`/`reasoning` 内容全部丢弃 |
+| 只存文本 | 图片、附件、`tool_use`/`function_call`、`thinking`/`reasoning` 内容全部丢弃；`<environment_context>` 作为续轮处理，不冒充用户消息 |
 | 体积上限 | 请求体 1 MiB、响应体 4 MiB、单条文本 64K 字符；超限截断并置 `truncated=true` |
-| 写入方式 | 异步单协程队列（容量 1024），队列满直接丢弃并计数；**绝不阻塞请求**；按请求独立 `request_id` 插入新行，不覆盖已有记录 |
+| 写入方式 | 异步单协程队列（容量 1024），队列满直接丢弃并计数；**绝不阻塞请求**；按用户轮次归档：带新用户消息的请求新建一行，同轮工具续轮合并到该行，孤立续轮不落库 |
 | token 用量 | 从响应（含 SSE 末尾 usage 帧）解析 `input_tokens`/`output_tokens` |
 | 保留策略 | 永久保留，不自动清理 |
 
@@ -58,6 +58,7 @@ CODEX_CONVERSATION_EXCLUDE=machine:92217c0d-827d-4af6-845e-dbe2d49b693e, ip:203.
 - 命中日志限流为每分钟最多一条：`[conversation-archive] 命中排除项（machine），本次请求不归档`
 - 排除项只影响**新请求**，已落库的历史存档不会删除；需要清理请走管理端/保留策略
 - Codex 内部 guardian/审批/分类会话（`session_id` 前缀 `guardian:` 或 `guardian-v`）始终不写入用户会话存档
+- 工具续轮（本次请求没有新的用户文本）会合并到同会话最近的用户轮次；找不到用户轮次的孤立续轮直接跳过，不产生 `user_message` 为空的记录
 - 如何拿到本机机器码：`~/.codex/.codex-global-state.json` 里的
   `…-installation-id`（Codex Desktop），或抓一次请求看 `X-Codex-Turn-Metadata` 的 `installation_id`
 
@@ -68,14 +69,14 @@ CODEX_CONVERSATION_EXCLUDE=machine:92217c0d-827d-4af6-845e-dbe2d49b693e, ip:203.
 
 | 列 | 说明 |
 | --- | --- |
-| `request_id` | 请求唯一标识；没有请求 ID 或请求 ID 等于 `session_id` 时，为每个请求分配新的唯一 ID |
+| `request_id` | 用户轮次唯一标识；没有请求 ID 或请求 ID 等于 `session_id` 时，为每个用户轮次分配新的唯一 ID；工具续轮不新增行 |
 | `session_id` | 会话标识：`Session_id` / `Conversation_id` 头 → body 的会话字段 → 兜底请求上下文 ID |
 | `api_key_id` / `api_key_name` | 调用方 API Key |
 | `owner_email` | **不在存档里存**：查询时 `LEFT JOIN api_keys` 取 `api_keys.owner_email` |
 | `client_id` / `client_ip` | 客户端标识与来源 IP |
 | `endpoint` / `model` | 端点与模型 |
-| `user_message` / `assistant_message` | 归档正文（列表查询默认不返回） |
-| `input_tokens` / `output_tokens` | token 用量 |
+| `user_message` / `assistant_message` | 归档正文（列表查询默认不返回）；一个用户轮次只保留该轮用户原文和最新一次可见助手回复，工具续轮的进度会被最终回复更新 |
+| `input_tokens` / `output_tokens` | 该用户轮次所有请求累计的 token 用量 |
 | `status` / `status_code` / `duration_ms` | 结果与耗时 |
 | `stream` / `truncated` | 是否流式、是否被截断 |
 | `created_at` / `completed_at` | 时间 |

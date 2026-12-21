@@ -501,6 +501,107 @@ const conversationRecordSelect = `
 	FROM conversation_records
 `
 
+// SaveConversationTurnRecord stores one user turn. A request with a new user
+// message starts a new row; a tool-continuation request (empty user_message)
+// updates the latest user turn for the same session instead of inserting an
+// assistant-only row. Continuations without a parent are skipped.
+func (db *DB) SaveConversationTurnRecord(ctx context.Context, input ConversationRecordInput) error {
+	input = db.normalizeConversationRecordInput(input)
+	if strings.TrimSpace(input.UserMessage) != "" {
+		return db.InsertConversationRecord(ctx, input)
+	}
+	parent, err := db.findLatestUserTurn(ctx, input)
+	if err != nil {
+		return err
+	}
+	if parent == nil {
+		return nil
+	}
+	return db.SaveConversationRecord(ctx, mergeConversationTurnInput(*parent, input))
+}
+
+func (db *DB) findLatestUserTurn(ctx context.Context, input ConversationRecordInput) (*ConversationRecord, error) {
+	if db == nil {
+		return nil, nil
+	}
+	if input.APIKeyID != 0 && strings.TrimSpace(input.PreviousResponseID) != "" {
+		parent, err := db.FindConversationByResponseID(ctx, input.APIKeyID, input.PreviousResponseID)
+		if err != nil {
+			return nil, err
+		}
+		if parent != nil && strings.TrimSpace(parent.UserMessage) != "" {
+			return parent, nil
+		}
+	}
+	return db.FindLatestUserTurnConversation(ctx, input.APIKeyID, input.SessionID)
+}
+
+// FindLatestUserTurnConversation returns the newest row for a session that has
+// a real user message. It is used as the attachment point for tool
+// continuations when no response-id link is available.
+func (db *DB) FindLatestUserTurnConversation(ctx context.Context, apiKeyID int64, sessionID string) (*ConversationRecord, error) {
+	if db == nil || strings.TrimSpace(sessionID) == "" {
+		return nil, nil
+	}
+	record, err := scanConversationRecord(db.conn.QueryRowContext(ctx, conversationRecordSelect+`
+		WHERE api_key_id=$1 AND session_id=$2
+		  AND COALESCE(user_message, '') <> ''
+		ORDER BY id DESC LIMIT 1
+	`, apiKeyID, sessionID))
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	return record, err
+}
+
+func mergeConversationTurnInput(parent ConversationRecord, next ConversationRecordInput) ConversationRecordInput {
+	status := next.Status
+	if strings.TrimSpace(status) == "" {
+		status = parent.Status
+	}
+	completedAt := next.CompletedAt
+	if status == ConversationStatusPartial {
+		completedAt = nil
+	}
+	assistant := parent.AssistantMessage
+	if strings.TrimSpace(next.AssistantMessage) != "" {
+		assistant = next.AssistantMessage
+	}
+	return ConversationRecordInput{
+		RequestID:          parent.RequestID,
+		SessionID:          parent.SessionID,
+		APIKeyID:           parent.APIKeyID,
+		APIKeyName:         firstNonEmptyConversationString(parent.APIKeyName, next.APIKeyName),
+		ClientID:           firstNonEmptyConversationString(parent.ClientID, next.ClientID),
+		ClientIP:           firstNonEmptyConversationString(parent.ClientIP, next.ClientIP),
+		ResponseID:         firstNonEmptyConversationString(next.ResponseID, parent.ResponseID),
+		PreviousResponseID: firstNonEmptyConversationString(next.PreviousResponseID, parent.PreviousResponseID),
+		Endpoint:           firstNonEmptyConversationString(parent.Endpoint, next.Endpoint),
+		Model:              firstNonEmptyConversationString(next.Model, parent.Model),
+		UserMessage:        parent.UserMessage,
+		AssistantMessage:   assistant,
+		Status:             status,
+		StatusCode:         next.StatusCode,
+		InputTokens:        parent.InputTokens + next.InputTokens,
+		OutputTokens:       parent.OutputTokens + next.OutputTokens,
+		DurationMs:         parent.DurationMs + next.DurationMs,
+		Stream:             parent.Stream || next.Stream,
+		Truncated:          parent.Truncated || next.Truncated,
+		CreatedAt:          parent.CreatedAt,
+		UpdatedAt:          next.UpdatedAt,
+		CompletedAt:        completedAt,
+	}
+}
+
+func firstNonEmptyConversationString(values ...string) string {
+	for _, value := range values {
+		if value = strings.TrimSpace(value); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
 func (db *DB) FindConversationByResponseID(ctx context.Context, apiKeyID int64, responseID string) (*ConversationRecord, error) {
 	responseID = strings.TrimSpace(responseID)
 	if db == nil || responseID == "" {

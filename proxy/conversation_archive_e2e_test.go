@@ -520,3 +520,203 @@ func TestConversationArchiveDoesNotOverwriteExistingRecord(t *testing.T) {
 		t.Fatalf("session_id changed: %q", record.SessionID)
 	}
 }
+
+func TestConversationArchiveMergesToolContinuationsIntoUserTurn(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h, db := newArchiveE2EHandler(t)
+
+	router := gin.New()
+	router.Use(withCachedBody())
+	router.Use(h.ConversationArchiveMiddleware())
+	router.POST("/responses", func(c *gin.Context) {
+		c.Header("Content-Type", "text/event-stream")
+		if strings.Contains(c.Request.Header.Get("X-Test-Phase"), "new-turn") {
+			_, _ = c.Writer.WriteString("data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_3\"}}\n\n")
+			_, _ = c.Writer.WriteString("data: {\"type\":\"response.output_text.delta\",\"delta\":\"第二个回复\"}\n\n")
+			_, _ = c.Writer.WriteString("data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_3\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"第二个回复\"}]}]}}\n\n")
+			c.Status(http.StatusOK)
+			return
+		}
+		if strings.Contains(c.Request.Header.Get("X-Test-Phase"), "tool") {
+			_, _ = c.Writer.WriteString("data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}\n\n")
+			_, _ = c.Writer.WriteString("data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"name\":\"shell\"}}\n\n")
+			_, _ = c.Writer.WriteString("data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"name\":\"shell\"}],\"usage\":{\"input_tokens\":10,\"output_tokens\":0}}}\n\n")
+			return
+		}
+		_, _ = c.Writer.WriteString("data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_2\"}}\n\n")
+		_, _ = c.Writer.WriteString("data: {\"type\":\"response.output_text.delta\",\"delta\":\"最终回复\"}\n\n")
+		_, _ = c.Writer.WriteString("data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"最终回复\"}]}],\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}}\n\n")
+		c.Status(http.StatusOK)
+	})
+
+	send := func(requestID, phase string, body []byte) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/responses", bytes.NewReader(body))
+		req.Header.Set("Session_id", "sess-turn-merge")
+		req.Header.Set("X-Request-ID", requestID)
+		req.Header.Set("X-Test-Phase", phase)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d", rec.Code)
+		}
+	}
+
+	first := []byte(`{"model":"gpt-6.3-astra","input":[{"role":"user","content":[{"type":"input_text","text":"请执行任务"}]}]}`)
+	send("req-turn-1", "tool", first)
+
+	deadline := time.Now().Add(3 * time.Second)
+	var records []database.ConversationRecord
+	for time.Now().Before(deadline) {
+		records, _, _ = db.ListConversationArchives(context.Background(), database.ConversationArchiveFilter{SessionID: "sess-turn-merge"}, true)
+		if len(records) == 1 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if len(records) != 1 {
+		t.Fatalf("expected one user turn row, got %d: %+v", len(records), records)
+	}
+	if records[0].UserMessage != "请执行任务" || records[0].AssistantMessage != "" || records[0].Status != database.ConversationStatusPartial {
+		t.Fatalf("unexpected tool-call turn: %+v", records[0])
+	}
+
+	second := []byte(`{"model":"gpt-6.3-astra","previous_response_id":"resp_1","input":[{"type":"function_call_output","call_id":"call_1","output":"done"}]}`)
+	send("req-turn-2", "final", second)
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		records, _, _ = db.ListConversationArchives(context.Background(), database.ConversationArchiveFilter{SessionID: "sess-turn-merge"}, true)
+		if len(records) == 1 && records[0].AssistantMessage == "最终回复" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if len(records) != 1 {
+		t.Fatalf("continuation must merge into the same turn, got %d rows", len(records))
+	}
+	if records[0].UserMessage != "请执行任务" || records[0].AssistantMessage != "最终回复" {
+		t.Fatalf("continuation did not preserve/update turn: %+v", records[0])
+	}
+	if records[0].Status != database.ConversationStatusCompleted {
+		t.Fatalf("status = %q", records[0].Status)
+	}
+	if records[0].InputTokens != 20 || records[0].OutputTokens != 5 {
+		t.Fatalf("tokens should accumulate: %+v", records[0])
+	}
+
+	third := []byte(`{"model":"gpt-6.3-astra","input":[{"role":"user","content":[{"type":"input_text","text":"第二个问题"}]}]}`)
+	send("req-turn-3", "new-turn", third)
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		records, _, _ = db.ListConversationArchives(context.Background(), database.ConversationArchiveFilter{SessionID: "sess-turn-merge"}, true)
+		if len(records) == 2 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if len(records) != 2 {
+		t.Fatalf("a new user message must start a new turn, got %d rows", len(records))
+	}
+}
+
+func TestConversationArchiveSkipsContinuationWithoutUserTurn(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h, db := newArchiveE2EHandler(t)
+	router := gin.New()
+	router.Use(withCachedBody())
+	router.Use(h.ConversationArchiveMiddleware())
+	router.POST("/responses", func(c *gin.Context) {
+		c.Header("Content-Type", "text/event-stream")
+		_, _ = c.Writer.WriteString("data: {\"type\":\"response.output_text.delta\",\"delta\":\"孤立续轮\"}\n\n")
+		_, _ = c.Writer.WriteString("data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_orphan\",\"status\":\"completed\",\"output\":[]}}\n\n")
+		c.Status(http.StatusOK)
+	})
+	body := []byte(`{"model":"gpt-6.3-astra","previous_response_id":"resp_missing","input":[{"type":"function_call_output","call_id":"call_1","output":"done"}]}`)
+	req := httptest.NewRequest(http.MethodPost, "/responses", bytes.NewReader(body))
+	req.Header.Set("Session_id", "sess-orphan")
+	req.Header.Set("X-Request-ID", "req-orphan")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	time.Sleep(250 * time.Millisecond)
+	if total := archiveTotal(t, db); total != 0 {
+		t.Fatalf("continuation without user turn should be skipped, got %d rows", total)
+	}
+}
+
+func TestConversationArchiveSkipsCompactionHandoff(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h, db := newArchiveE2EHandler(t)
+	router := gin.New()
+	router.Use(withCachedBody())
+	router.Use(h.ConversationArchiveMiddleware())
+	router.POST("/responses", func(c *gin.Context) {
+		c.Header("Content-Type", "text/event-stream")
+		_, _ = c.Writer.WriteString("data: {\"type\":\"response.output_text.delta\",\"delta\":\"交接摘要\"}\n\n")
+		_, _ = c.Writer.WriteString("data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_compact\",\"status\":\"completed\",\"output\":[]}}\n\n")
+		c.Status(http.StatusOK)
+	})
+	body := []byte(`{"model":"gpt-6.3-astra","input":[{"role":"user","content":"You are performing a CONTEXT CHECKPOINT COMPACTION. Create a handoff summary."}]}`)
+	req := httptest.NewRequest(http.MethodPost, "/responses", bytes.NewReader(body))
+	req.Header.Set("Session_id", "sess-compact")
+	req.Header.Set("X-Request-ID", "req-compact")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	time.Sleep(250 * time.Millisecond)
+	if total := archiveTotal(t, db); total != 0 {
+		t.Fatalf("compaction handoff should not be archived, got %d rows", total)
+	}
+}
+
+func TestConversationArchiveMergesEnvironmentContextContinuation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h, db := newArchiveE2EHandler(t)
+	router := gin.New()
+	router.Use(withCachedBody())
+	router.Use(h.ConversationArchiveMiddleware())
+	router.POST("/responses", func(c *gin.Context) {
+		c.Header("Content-Type", "text/event-stream")
+		if c.Request.Header.Get("X-Test-Phase") == "env" {
+			_, _ = c.Writer.WriteString("data: {\"type\":\"response.output_text.delta\",\"delta\":\"继续执行完成\"}\n\n")
+			_, _ = c.Writer.WriteString("data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_env_2\",\"status\":\"completed\",\"output\":[]}}\n\n")
+		} else {
+			_, _ = c.Writer.WriteString("data: {\"type\":\"response.output_text.delta\",\"delta\":\"第一段回复\"}\n\n")
+			_, _ = c.Writer.WriteString("data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_env_1\",\"status\":\"completed\",\"output\":[]}}\n\n")
+		}
+		c.Status(http.StatusOK)
+	})
+	send := func(requestID, phase string, body []byte) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/responses", bytes.NewReader(body))
+		req.Header.Set("Session_id", "sess-env")
+		req.Header.Set("X-Request-ID", requestID)
+		req.Header.Set("X-Test-Phase", phase)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d", rec.Code)
+		}
+	}
+	send("req-env-1", "normal", []byte(`{"model":"gpt-6.3-astra","input":[{"role":"user","content":"真实问题"}]}`))
+	send("req-env-2", "env", []byte(`{"model":"gpt-6.3-astra","previous_response_id":"resp_env_1","input":[{"role":"user","content":"<environment_context>resume</environment_context>"}]}`))
+	deadline := time.Now().Add(3 * time.Second)
+	var records []database.ConversationRecord
+	for time.Now().Before(deadline) {
+		records, _, _ = db.ListConversationArchives(context.Background(), database.ConversationArchiveFilter{SessionID: "sess-env"}, true)
+		if len(records) == 1 && records[0].AssistantMessage == "继续执行完成" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if len(records) != 1 {
+		t.Fatalf("environment context should merge as continuation, got %d rows", len(records))
+	}
+	if records[0].UserMessage != "真实问题" || records[0].AssistantMessage != "继续执行完成" {
+		t.Fatalf("unexpected merged turn: %+v", records[0])
+	}
+}

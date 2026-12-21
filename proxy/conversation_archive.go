@@ -75,7 +75,7 @@ func (a *conversationArchiver) run() {
 	defer close(a.done)
 	for job := range a.jobs {
 		ctx, cancel := context.WithTimeout(context.Background(), archivePersistTimeout)
-		if err := a.db.InsertConversationRecord(ctx, job); err != nil {
+		if err := a.db.SaveConversationTurnRecord(ctx, job); err != nil {
 			log.Printf("[conversation-archive] 保存失败 request_id=%s: %v", job.RequestID, err)
 		}
 		cancel()
@@ -163,6 +163,16 @@ func (h *Handler) ConversationArchiveMiddleware() gin.HandlerFunc {
 			return
 		}
 		requestText, requestTruncated := archiveRequestText(body, protocol)
+		// 上下文压缩/交接提示是客户端注入的内部请求，不是用户轮次，直接不归档。
+		if isInternalArchiveUserText(requestText) {
+			c.Next()
+			return
+		}
+		// 环境上下文不是用户文本；按续轮处理，合并到上一个用户轮次。
+		if isEnvironmentArchiveUserText(requestText) {
+			requestText = ""
+		}
+		previousResponseID := strings.TrimSpace(gjson.GetBytes(body, "previous_response_id").String())
 		if len(body) > archiveMaxRequestBytes {
 			requestTruncated = true
 		}
@@ -204,8 +214,9 @@ func (h *Handler) ConversationArchiveMiddleware() gin.HandlerFunc {
 		if row != nil {
 			apiKeyName = strings.TrimSpace(row.Name)
 		}
-		// 只保存最终可见的助手文本；失败、空回复或纯工具轮次不落库。
-		if response.text == "" {
+		// 工具调用轮次可能还没有可见文本，但必须保留用户轮次作为续轮锚点；
+		// 没有可见文本也不是工具调用的空回复仍然跳过。
+		if response.text == "" && !response.toolCall {
 			return
 		}
 		sessionID := strings.TrimSpace(resolveConversationSessionIDFromHeaders(c.Request.Header, body))
@@ -230,27 +241,37 @@ func (h *Handler) ConversationArchiveMiddleware() gin.HandlerFunc {
 			return
 		}
 		completedAt := time.Now().UTC()
+		status := archiveStatus(c.Writer.Status())
+		if response.toolCall && status == database.ConversationStatusCompleted {
+			status = database.ConversationStatusPartial
+		}
+		var completedPtr *time.Time
+		if status != database.ConversationStatusPartial {
+			completedPtr = &completedAt
+		}
 		archiver.enqueue(database.ConversationRecordInput{
-			RequestID:        requestID,
-			SessionID:        sessionID,
-			APIKeyID:         apiKeyID,
-			APIKeyName:       apiKeyName,
-			ClientID:         normalizeConversationIdentifier(clientID, 128, "client"),
-			ClientIP:         normalizeConversationIdentifier(c.ClientIP(), 64, "ip"),
-			Endpoint:         truncateArchiveText(path, 100),
-			Model:            archiveRequestModel(body, path, protocol),
-			UserMessage:      requestText,
-			AssistantMessage: response.text,
-			Status:           archiveStatus(c.Writer.Status()),
-			StatusCode:       c.Writer.Status(),
-			InputTokens:      response.inputTokens,
-			OutputTokens:     response.outputTokens,
-			DurationMs:       int(completedAt.Sub(started) / time.Millisecond),
-			Stream:           response.stream,
-			Truncated:        requestTruncated || response.truncated,
-			CreatedAt:        started,
-			UpdatedAt:        completedAt,
-			CompletedAt:      &completedAt,
+			RequestID:          requestID,
+			SessionID:          sessionID,
+			APIKeyID:           apiKeyID,
+			APIKeyName:         apiKeyName,
+			ClientID:           normalizeConversationIdentifier(clientID, 128, "client"),
+			ClientIP:           normalizeConversationIdentifier(c.ClientIP(), 64, "ip"),
+			ResponseID:         response.responseID,
+			PreviousResponseID: previousResponseID,
+			Endpoint:           truncateArchiveText(path, 100),
+			Model:              archiveRequestModel(body, path, protocol),
+			UserMessage:        requestText,
+			AssistantMessage:   response.text,
+			Status:             status,
+			StatusCode:         c.Writer.Status(),
+			InputTokens:        response.inputTokens,
+			OutputTokens:       response.outputTokens,
+			DurationMs:         int(completedAt.Sub(started) / time.Millisecond),
+			Stream:             response.stream,
+			Truncated:          requestTruncated || response.truncated,
+			CreatedAt:          started,
+			UpdatedAt:          completedAt,
+			CompletedAt:        completedPtr,
 		})
 	}
 }
@@ -300,6 +321,16 @@ func requestIDFromContext(c *gin.Context) string {
 
 // isInternalConversationSession 判断会话是否属于 Codex 内部的
 // guardian/审批/分类请求；这些请求不应作为用户会话写入存档。
+func isInternalArchiveUserText(text string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(text))
+	return strings.HasPrefix(normalized, "you are performing a context checkpoint compaction") ||
+		strings.HasPrefix(normalized, "another language model started to solve this problem")
+}
+
+func isEnvironmentArchiveUserText(text string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(text)), "<environment_context>")
+}
+
 func isInternalConversationSession(sessionID string) bool {
 	normalized := strings.ToLower(strings.TrimSpace(sessionID))
 	return strings.HasPrefix(normalized, "guardian:") ||
@@ -381,6 +412,8 @@ type archiveResponse struct {
 	outputTokens int
 	truncated    bool
 	stream       bool
+	toolCall     bool
+	responseID   string
 }
 
 func archiveResponseText(raw []byte, contentType, protocol string, bodyTruncated bool) archiveResponse {
@@ -390,9 +423,9 @@ func archiveResponseText(raw []byte, contentType, protocol string, bodyTruncated
 	}
 	if strings.Contains(strings.ToLower(contentType), "text/event-stream") || looksLikeSSE(raw) {
 		out.stream = true
-		out.text, out.inputTokens, out.outputTokens = parseArchiveSSE(raw, protocol)
+		out.text, out.inputTokens, out.outputTokens, out.toolCall, out.responseID = parseArchiveSSE(raw, protocol)
 	} else {
-		out.text, out.inputTokens, out.outputTokens = parseArchiveJSON(raw, protocol)
+		out.text, out.inputTokens, out.outputTokens, out.toolCall, out.responseID = parseArchiveJSON(raw, protocol)
 	}
 	out.text = strings.TrimSpace(out.text)
 	clamped, truncated := clampArchiveText(out.text)
@@ -405,33 +438,40 @@ func looksLikeSSE(raw []byte) bool {
 	return bytes.HasPrefix(bytes.TrimSpace(raw), []byte("data:"))
 }
 
-func parseArchiveJSON(raw []byte, protocol string) (text string, inputTokens, outputTokens int) {
+func parseArchiveJSON(raw []byte, protocol string) (text string, inputTokens, outputTokens int, toolCall bool, responseID string) {
 	if !gjson.ValidBytes(raw) {
-		return "", 0, 0
+		return "", 0, 0, false, ""
 	}
 	root := gjson.ParseBytes(raw)
 	switch protocol {
 	case "chat":
-		text = chatMessageText(root.Get("choices.0.message"))
+		message := root.Get("choices.0.message")
+		text = chatMessageText(message)
+		toolCall = chatMessageHasToolCalls(message)
 		inputTokens = int(root.Get("usage.prompt_tokens").Int())
 		outputTokens = int(root.Get("usage.completion_tokens").Int())
 	case "responses":
 		text = responsesOutputText(root.Get("output"))
+		toolCall = responsesOutputHasToolCall(root.Get("output"))
+		responseID = strings.TrimSpace(root.Get("id").String())
 		inputTokens = int(root.Get("usage.input_tokens").Int())
 		outputTokens = int(root.Get("usage.output_tokens").Int())
 	case "anthropic":
 		text = anthropicContentText(root.Get("content"))
+		toolCall = anthropicContentHasToolUse(root.Get("content"))
+		responseID = strings.TrimSpace(root.Get("id").String())
 		inputTokens = int(root.Get("usage.input_tokens").Int())
 		outputTokens = int(root.Get("usage.output_tokens").Int())
 	case "gemini":
 		text = geminiCandidateText(root.Get("candidates.0.content"))
+		toolCall = geminiPartsHaveToolCall(root.Get("candidates.0.content.parts"))
 		inputTokens = int(root.Get("usageMetadata.promptTokenCount").Int())
 		outputTokens = int(root.Get("usageMetadata.candidatesTokenCount").Int())
 	}
-	return text, inputTokens, outputTokens
+	return text, inputTokens, outputTokens, toolCall, responseID
 }
 
-func parseArchiveSSE(raw []byte, protocol string) (text string, inputTokens, outputTokens int) {
+func parseArchiveSSE(raw []byte, protocol string) (text string, inputTokens, outputTokens int, toolCall bool, responseID string) {
 	var b strings.Builder
 	for _, line := range bytes.Split(raw, []byte("\n")) {
 		line = bytes.TrimSpace(line)
@@ -448,26 +488,48 @@ func parseArchiveSSE(raw []byte, protocol string) (text string, inputTokens, out
 			if delta := chatMessageText(event.Get("choices.0.delta")); delta != "" {
 				b.WriteString(delta)
 			}
+			if chatMessageHasToolCalls(event.Get("choices.0.delta")) {
+				toolCall = true
+			}
 			if usage := event.Get("usage"); usage.Exists() {
 				inputTokens = int(usage.Get("prompt_tokens").Int())
 				outputTokens = int(usage.Get("completion_tokens").Int())
 			}
 		case "responses":
 			switch event.Get("type").String() {
+			case "response.created", "response.in_progress":
+				responseID = strings.TrimSpace(event.Get("response.id").String())
 			case "response.output_text.delta":
 				b.WriteString(event.Get("delta").String())
+			case "response.output_item.added", "response.output_item.done":
+				if isArchiveToolCallItem(event.Get("item")) {
+					toolCall = true
+				}
 			case "response.completed", "response.incomplete":
-				if usage := event.Get("response.usage"); usage.Exists() {
+				response := event.Get("response")
+				responseID = strings.TrimSpace(response.Get("id").String())
+				if responsesOutputHasToolCall(response.Get("output")) {
+					toolCall = true
+				}
+				if b.Len() == 0 {
+					b.WriteString(responsesOutputText(response.Get("output")))
+				}
+				if usage := response.Get("usage"); usage.Exists() {
 					inputTokens = int(usage.Get("input_tokens").Int())
 					outputTokens = int(usage.Get("output_tokens").Int())
 				}
 			}
 		case "anthropic":
 			switch event.Get("type").String() {
+			case "message_start":
+				responseID = strings.TrimSpace(event.Get("message.id").String())
+				inputTokens = int(event.Get("message.usage.input_tokens").Int())
+			case "content_block_start":
+				if event.Get("content_block.type").String() == "tool_use" {
+					toolCall = true
+				}
 			case "content_block_delta":
 				b.WriteString(event.Get("delta.text").String())
-			case "message_start":
-				inputTokens = int(event.Get("message.usage.input_tokens").Int())
 			case "message_delta":
 				if usage := event.Get("usage"); usage.Exists() {
 					outputTokens = int(usage.Get("output_tokens").Int())
@@ -480,13 +542,64 @@ func parseArchiveSSE(raw []byte, protocol string) (text string, inputTokens, out
 			if chunk := geminiCandidateText(event.Get("candidates.0.content")); chunk != "" {
 				b.WriteString(chunk)
 			}
+			if geminiPartsHaveToolCall(event.Get("candidates.0.content.parts")) {
+				toolCall = true
+			}
 			if usage := event.Get("usageMetadata"); usage.Exists() {
 				inputTokens = int(usage.Get("promptTokenCount").Int())
 				outputTokens = int(usage.Get("candidatesTokenCount").Int())
 			}
 		}
 	}
-	return b.String(), inputTokens, outputTokens
+	return b.String(), inputTokens, outputTokens, toolCall, responseID
+}
+
+func chatMessageHasToolCalls(node gjson.Result) bool {
+	if toolCalls := node.Get("tool_calls"); toolCalls.IsArray() && len(toolCalls.Array()) > 0 {
+		return true
+	}
+	return node.Get("function_call").Exists()
+}
+
+func isArchiveToolCallItem(item gjson.Result) bool {
+	itemType := strings.ToLower(strings.TrimSpace(item.Get("type").String()))
+	return itemType != "" && itemType != "message" && strings.Contains(itemType, "call")
+}
+
+func responsesOutputHasToolCall(output gjson.Result) bool {
+	if !output.IsArray() {
+		return false
+	}
+	for _, item := range output.Array() {
+		if isArchiveToolCallItem(item) {
+			return true
+		}
+	}
+	return false
+}
+
+func anthropicContentHasToolUse(content gjson.Result) bool {
+	if !content.IsArray() {
+		return false
+	}
+	for _, block := range content.Array() {
+		if block.Get("type").String() == "tool_use" {
+			return true
+		}
+	}
+	return false
+}
+
+func geminiPartsHaveToolCall(parts gjson.Result) bool {
+	if !parts.IsArray() {
+		return false
+	}
+	for _, part := range parts.Array() {
+		if part.Get("functionCall").Exists() {
+			return true
+		}
+	}
+	return false
 }
 
 func chatMessageText(node gjson.Result) string {

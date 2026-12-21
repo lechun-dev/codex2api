@@ -11,6 +11,8 @@ import (
 
 // buildResponsesWebSocketConversationRecord 从一次 Responses WebSocket 轮次构造会话存档。
 // 只保存最终可见的助手文本；thinking / 工具调用 / 纯工具轮次不落库。
+// 工具调用轮次即使没有可见文本，只要带了新用户消息，也要落下用户轮次作为
+// 后续续轮的合并锚点。
 func (h *Handler) buildResponsesWebSocketConversationRecord(c *gin.Context, rawBody, completedPayload []byte, assistantDelta, model, policyEventID string, started time.Time) *database.ConversationRecordInput {
 	if h == nil || h.convArchiver == nil || c == nil || len(completedPayload) == 0 {
 		return nil
@@ -19,17 +21,23 @@ func (h *Handler) buildResponsesWebSocketConversationRecord(c *gin.Context, rawB
 	if !response.Exists() {
 		return nil
 	}
+	userText, requestTruncated := archiveRequestText(rawBody, "responses")
+	if isInternalArchiveUserText(userText) {
+		return nil
+	}
+	if isEnvironmentArchiveUserText(userText) {
+		userText = ""
+	}
+	if len(rawBody) > archiveMaxRequestBytes {
+		requestTruncated = true
+	}
 	assistant := strings.TrimSpace(assistantDelta)
 	if assistant == "" {
 		assistant = strings.TrimSpace(responsesOutputText(response.Get("output")))
 	}
-	if assistant == "" {
+	toolCall := responsesOutputHasToolCall(response.Get("output"))
+	if assistant == "" && (!toolCall || strings.TrimSpace(userText) == "") {
 		return nil
-	}
-
-	userText, requestTruncated := archiveRequestText(rawBody, "responses")
-	if len(rawBody) > archiveMaxRequestBytes {
-		requestTruncated = true
 	}
 
 	machineID := ""
@@ -67,9 +75,12 @@ func (h *Handler) buildResponsesWebSocketConversationRecord(c *gin.Context, rawB
 	if previousID == "" {
 		previousID = strings.TrimSpace(response.Get("previous_response_id").String())
 	}
-	sessionID := previousID
-	if sessionID == "" && c.Request != nil {
+	sessionID := ""
+	if c.Request != nil {
 		sessionID = resolveConversationSessionIDFromHeaders(c.Request.Header, rawBody)
+	}
+	if sessionID == "" {
+		sessionID = previousID
 	}
 	if sessionID == "" {
 		sessionID = responseID
@@ -85,6 +96,9 @@ func (h *Handler) buildResponsesWebSocketConversationRecord(c *gin.Context, rawB
 	if strings.TrimSpace(gjson.GetBytes(completedPayload, "type").String()) == "response.incomplete" {
 		status = database.ConversationStatusIncomplete
 	}
+	if toolCall && status == database.ConversationStatusCompleted {
+		status = database.ConversationStatusPartial
+	}
 	apiKeyName := ""
 	if row != nil {
 		apiKeyName = strings.TrimSpace(row.Name)
@@ -94,6 +108,10 @@ func (h *Handler) buildResponsesWebSocketConversationRecord(c *gin.Context, rawB
 		createdAt = time.Now().UTC()
 	}
 	completedAt := time.Now().UTC()
+	var completedPtr *time.Time
+	if status != database.ConversationStatusPartial {
+		completedPtr = &completedAt
+	}
 	return &database.ConversationRecordInput{
 		RequestID:          requestID,
 		SessionID:          sessionID,
@@ -116,6 +134,6 @@ func (h *Handler) buildResponsesWebSocketConversationRecord(c *gin.Context, rawB
 		Truncated:          requestTruncated,
 		CreatedAt:          createdAt,
 		UpdatedAt:          completedAt,
-		CompletedAt:        &completedAt,
+		CompletedAt:        completedPtr,
 	}
 }

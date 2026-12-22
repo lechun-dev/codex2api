@@ -1,10 +1,9 @@
 import { formatImageStudioQuota } from '../lib/imageStudioQuota'
 import {
   IMAGE_STYLE_PRESETS,
-  aspectFromSize,
   imageQualityOptions,
   normalizeImageQualityForModel,
-  sizeForAspect,
+  resizeForModel,
 } from '../lib/imageStudioModels'
 import {
   assetResolution,
@@ -642,7 +641,7 @@ export default function ImageStudioPortal() {
 
   const changeGenerationModel = (nextModel: string) => {
     setModel(nextModel)
-    setSize((current) => sizeForAspect(nextModel, aspectFromSize(current)))
+    setSize((current) => resizeForModel(nextModel, current))
   }
 
   const openGalleryPicker = async () => {
@@ -822,7 +821,7 @@ export default function ImageStudioPortal() {
       if (nextPrompt) setPrompt(nextPrompt)
       if (nextModel) {
         setModel(nextModel)
-        setSize(current => sizeForAspect(nextModel, aspectFromSize(current)))
+        setSize(current => resizeForModel(nextModel, current))
       }
       setInspirationOpen(false)
       setMobilePanel('compose')
@@ -840,7 +839,7 @@ export default function ImageStudioPortal() {
     const nextModel = params.model || job.assets?.[0]?.model || model
     setPrompt(job.prompt || '')
     setModel(nextModel)
-    setSize(sizeForAspect(nextModel, aspectFromSize(params.size || 'auto')))
+    setSize(resizeForModel(nextModel, params.size || 'auto'))
     setQuality(params.quality || 'auto')
     setOutputFormat(params.output_format || 'png')
     setStyle(params.style || '')
@@ -875,7 +874,7 @@ export default function ImageStudioPortal() {
 
   const applyInspiration = (scene: StudioScene, presetSize: string, styleID: string) => {
     setPrompt(t(`imageStudioPortal.design.inspiration.${scene}.prompt`))
-    setSize(sizeForAspect(model, aspectFromSize(presetSize)))
+    setSize(resizeForModel(model, presetSize))
     setStyle(IMAGE_STYLE_PRESETS.find((preset) => preset.id === styleID)?.value || '')
     setImageToImageMode(false)
     setInspirationOpen(false)

@@ -7698,7 +7698,19 @@
       "auto": "自動",
       "square": "1:1",
       "landscape": "16:9",
-      "portrait": "9:16"
+      "portrait": "9:16",
+      "ratio43": "4:3",
+      "ratio34": "3:4",
+      "custom": "カスタム",
+      "customWidth": "幅",
+      "customHeight": "高さ",
+      "applyCustom": "適用",
+      "customHint": "幅・高さは 16 の倍数、合計 8,294,400 ピクセル以下、縦横比 3:1 以内",
+      "errors": {
+        "multiple16": "幅・高さは 16 の倍数にしてください",
+        "maxPixels": "合計ピクセルは 8,294,400 以下にしてください",
+        "aspectRatio": "縦横比は 3:1 以内にしてください"
+      }
     },
     "quality": "品質",
     "format": "フォーマット",

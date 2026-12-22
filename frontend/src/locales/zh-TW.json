@@ -7698,7 +7698,19 @@
       "auto": "自動",
       "square": "1:1",
       "landscape": "16:9",
-      "portrait": "9:16"
+      "portrait": "9:16",
+      "ratio43": "4:3",
+      "ratio34": "3:4",
+      "custom": "自訂",
+      "customWidth": "寬度",
+      "customHeight": "高度",
+      "applyCustom": "套用",
+      "customHint": "寬高需為 16 的倍數，總像素 ≤ 8,294,400，比例不超過 3:1",
+      "errors": {
+        "multiple16": "寬高需為 16 的倍數",
+        "maxPixels": "總像素不可超過 8,294,400",
+        "aspectRatio": "長寬比不可超過 3:1"
+      }
     },
     "quality": "品質",
     "format": "格式",

@@ -1,10 +1,9 @@
 import {
   IMAGE_STYLE_PRESETS,
-  aspectFromSize,
   imageQualityOptions,
   normalizeImageQualityForModel,
   normalizeImageSizeForModel,
-  sizeForAspect,
+  resizeForModel,
 } from '../lib/imageStudioModels'
 import {
   assetResolution,
@@ -666,7 +665,7 @@ export default function ImageStudio() {
     setSelectedTemplateId(null)
     setPrompt(t(`images.workspace.starters.${starter.id}.prompt`))
     setStyle(preset?.value || '')
-    setSize(sizeForAspect(model, aspectFromSize(starter.size)))
+    setSize(resizeForModel(model, starter.size))
     setImageToImageMode(false)
     navigate('/images/studio')
     window.requestAnimationFrame(() => promptInputRef.current?.focus())
@@ -1258,7 +1257,7 @@ export default function ImageStudio() {
 
   const changeGenerationModel = (value: string) => {
     setModel(value)
-    setSize(current => sizeForAspect(value, aspectFromSize(current)))
+    setSize(current => resizeForModel(value, current))
   }
 
   const selectedPreset = IMAGE_STYLE_PRESETS.find(preset => preset.value === style.trim())

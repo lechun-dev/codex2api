@@ -7726,7 +7726,19 @@
       "auto": "Auto",
       "square": "1:1",
       "landscape": "16:9",
-      "portrait": "9:16"
+      "portrait": "9:16",
+      "ratio43": "4:3",
+      "ratio34": "3:4",
+      "custom": "Custom",
+      "customWidth": "Width",
+      "customHeight": "Height",
+      "applyCustom": "Apply",
+      "customHint": "Width and height must be multiples of 16, total ≤ 8,294,400 px, ratio ≤ 3:1",
+      "errors": {
+        "multiple16": "Width and height must be multiples of 16",
+        "maxPixels": "Total pixels must not exceed 8,294,400",
+        "aspectRatio": "Aspect ratio must not exceed 3:1"
+      }
     },
     "quality": "Quality",
     "format": "Format",

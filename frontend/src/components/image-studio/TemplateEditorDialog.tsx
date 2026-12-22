@@ -16,10 +16,9 @@ import { ModelTierSelector } from './ModelTierSelector'
 import { AspectRatioGrid } from './AspectRatioGrid'
 import { StylePresetGrid } from './StylePresetGrid'
 import {
-  aspectFromSize,
   imageQualityOptions,
   normalizeImageQualityForModel,
-  sizeForAspect,
+  resizeForModel,
 } from '@/lib/imageStudioModels'
 
 export type TemplateEditorDraft = {
@@ -72,7 +71,7 @@ export function TemplateEditorDialog({
   const changeModel = (value: string) => {
     onChange({
       model: value,
-      size: sizeForAspect(value, aspectFromSize(draft.size)),
+      size: resizeForModel(value, draft.size),
       quality: normalizeImageQualityForModel(draft.quality, value),
     })
   }

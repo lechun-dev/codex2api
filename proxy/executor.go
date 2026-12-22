@@ -1716,6 +1716,17 @@ func ReadSSEStream(body io.Reader, callback func(data []byte) bool) error {
 // ReadSSEStreamWithEvent preserves the optional SSE event field while keeping
 // ReadSSEStream's data-only API compatible for existing callers.
 func ReadSSEStreamWithEvent(body io.Reader, callback func(event string, data []byte) bool) error {
+	return readSSEStreamWithEventLimits(body, maxSSELineBytes, maxSSEEventBytes, callback)
+}
+
+// readImageSSEStreamWithEvent is ReadSSEStreamWithEvent with the larger wire
+// bounds used for image generation streams: an image result is a single
+// base64 data line that can exceed the default 8 MiB limit.
+func readImageSSEStreamWithEvent(body io.Reader, callback func(event string, data []byte) bool) error {
+	return readSSEStreamWithEventLimits(body, maxImageSSELineBytes, maxImageSSEEventBytes, callback)
+}
+
+func readSSEStreamWithEventLimits(body io.Reader, lineLimit, eventLimit int, callback func(event string, data []byte) bool) error {
 	// 使用 sync.Pool 复用缓冲区，减少 GC 压力
 	buf := sseBufferPool.Get().([]byte)
 	defer sseBufferPool.Put(buf)
@@ -1767,13 +1778,13 @@ func ReadSSEStreamWithEvent(body io.Reader, callback func(event string, data []b
 			// 长期占用内存。计量必须严格对齐 bytes.Join 交付给 callback 的
 			// 实际字节数：第一条 data 行计 len(data)，之后每条计 1 + len(data)
 			// （含 1 字节 '\n' 分隔符）。空 data 行（len(data)==0）从第二条起
-			// 每行计入 1 字节分隔符，累积到 maxSSEEventBytes 时同样受硬上限
+			// 每行计入 1 字节分隔符，累积到 eventLimit 时同样受硬上限
 			// 约束，既防止无界增长，又保证恰好 8MiB 的合法事件不被误拒。
 			lineBytes := len(data)
 			if len(dataLines) > 0 {
 				lineBytes++
 			}
-			if currentEventBytes+lineBytes > maxSSEEventBytes {
+			if currentEventBytes+lineBytes > eventLimit {
 				return errSSEEventTooLarge
 			}
 			currentEventBytes += lineBytes
@@ -1806,7 +1817,7 @@ func ReadSSEStreamWithEvent(body io.Reader, callback func(event string, data []b
 					// 无换行：只约束这条未完成行的内容长度。每次 Read 最多再
 					// 追加 len(buf) 字节，因此内存增长有界（<= 行上限 + 一次
 					// Read），不会因无换行的巨量数据无限增长。
-					if len(lineBuf)-consumed > maxSSELineBytes {
+					if len(lineBuf)-consumed > lineLimit {
 						return errSSELineTooLong
 					}
 					break
@@ -1817,7 +1828,7 @@ func ReadSSEStreamWithEvent(body io.Reader, callback func(event string, data []b
 				// 恰好补完一条接近上限的合法行，其后还跟着其他行/事件；若在
 				// append 前按"未完成缓冲区 + 本次读取"的总长度判断，会把这条
 				// 合法行误判为超长。
-				if lineEnd-consumed > maxSSELineBytes {
+				if lineEnd-consumed > lineLimit {
 					return errSSELineTooLong
 				}
 				line := bytes.TrimRight(lineBuf[consumed:lineEnd], "\r")
@@ -1854,9 +1865,9 @@ func ReadSSEStreamWithEvent(body io.Reader, callback func(event string, data []b
 			if err == io.EOF {
 				if len(lineBuf) > 0 {
 					// 深度防御（defense in depth）：扫描循环的无换行分支已把
-					// 未完成行限制在 maxSSELineBytes 内，此处数学上不可达，仅
+					// 未完成行限制在 lineLimit 内，此处数学上不可达，仅
 					// 作为未来改动的兜底。
-					if len(lineBuf) > maxSSELineBytes {
+					if len(lineBuf) > lineLimit {
 						return errSSELineTooLong
 					}
 					line := bytes.TrimRight(lineBuf, "\r")

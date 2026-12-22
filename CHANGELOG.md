@@ -1,5 +1,11 @@
 # Changelog
 
+## v3.3.7 - 2026-12-22
+
+### Fixes
+
+- **Allow image-sized SSE events on image generation streams.** A generated image arrives as one base64 `data:` line; a 1K PNG could exceed the default 8 MiB SSE line/event bound and fail with `upstream SSE line exceeds limit`. Image streams now use a 64 MiB limit while text streams keep the 8 MiB bound.
+
 ## v3.3.6 - 2026-12-22
 
 ### Fixes

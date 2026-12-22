@@ -13,6 +13,12 @@ const maxSSELineBytes = 8 << 20
 
 const maxSSEEventBytes = 8 << 20
 
+// Image generation responses carry their result as one base64 data line;
+// a single 1K PNG can exceed the default 8 MiB wire limit. Image streams use
+// these wider bounds so a normal image result is not mistaken for an attack.
+const maxImageSSELineBytes = 64 << 20
+const maxImageSSEEventBytes = 64 << 20
+
 var errSSELineTooLong = errors.New("upstream SSE line exceeds limit")
 
 var errSSEEventTooLarge = errors.New("upstream SSE event exceeds limit")

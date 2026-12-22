@@ -551,6 +551,16 @@ func readSSEStreamWithContinuousRetryKeepalive(ctx context.Context, body io.Read
 	})
 }
 
+func readImageSSEStreamWithContinuousRetryKeepalive(ctx context.Context, body io.Reader, callback func(event string, data []byte) bool) error {
+	return readStreamWithContinuousRetryKeepalive(ctx, func(yield func(continuousRetrySSEEvent) bool) error {
+		return readImageSSEStreamWithEvent(body, func(event string, data []byte) bool {
+			return yield(continuousRetrySSEEvent{event: event, data: data})
+		})
+	}, func(item continuousRetrySSEEvent) bool {
+		return callback(item.event, item.data)
+	})
+}
+
 func readRawGrokSSEFramesWithContinuousRetryKeepalive(ctx context.Context, body io.Reader, callback func(rawGrokSSEFrame) bool) error {
 	return readStreamWithContinuousRetryKeepalive(ctx, func(yield func(rawGrokSSEFrame) bool) error {
 		return readRawGrokSSEFrames(body, yield)

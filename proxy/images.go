@@ -2908,7 +2908,7 @@ func collectImagesResponse(ctx context.Context, body io.Reader, responseFormat, 
 		modelText      strings.Builder
 	)
 	requireTerminal := len(requireSuccessfulTerminal) > 0 && requireSuccessfulTerminal[0]
-	err := readSSEStreamWithContinuousRetryKeepalive(ctx, body, func(event string, data []byte) bool {
+	err := readImageSSEStreamWithContinuousRetryKeepalive(ctx, body, func(event string, data []byte) bool {
 		collectImageModelText(&modelText, data)
 		if meta, eventCreatedAt, ok := extractImageMetaFromLifecycleEvent(data); ok {
 			mergeImageMeta(&firstMeta, meta)
@@ -3124,7 +3124,7 @@ func (h *Handler) streamImagesResponse(c *gin.Context, body io.Reader, responseF
 	if err := writeKeepalive(imageStreamConnectedComment); err != nil {
 		return nil, 0, 0, imageUsageLogInfo{}, false, getReadErr()
 	}
-	err := readSSEStreamWithContinuousRetryKeepalive(c.Request.Context(), body, func(event string, data []byte) bool {
+	err := readImageSSEStreamWithContinuousRetryKeepalive(c.Request.Context(), body, func(event string, data []byte) bool {
 		if getReadErr() != nil {
 			return false
 		}

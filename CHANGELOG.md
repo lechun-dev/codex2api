@@ -1,5 +1,11 @@
 # Changelog
 
+## v3.3.6 - 2026-12-22
+
+### Fixes
+
+- **Downscale oversized image edit references.** Reference images whose width or height exceeds 2048px are now scaled proportionally in the gateway before forwarding (JPEG stays JPEG, other formats become PNG); masked edits keep the original size. This avoids the upstream `invalid_image_file` rejection for long product detail screenshots (for example 750x13695).
+
 ## v3.3.5 - 2026-12-22
 
 ### Local MySQL compatibility

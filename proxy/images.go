@@ -1464,6 +1464,7 @@ func (h *Handler) imagesEditsFromMultipart(c *gin.Context, native bool) {
 		h.forwardGrokImagesRequest(c, "/v1/images/edits", imageModel, requestModel, logEffectiveModel, promptForRequest, responseFormat, grokImagesParamsFromForm(c), images, stream)
 		return
 	}
+	images = normalizeImageEditInputImages(images, strings.TrimSpace(maskDataURL) != "")
 	tool := buildImagesEditToolFromForm(c, imageModel, maskDataURL)
 	responsesBody := buildImagesResponsesRequest(promptForRequest, images, tool)
 	h.forwardImagesRequest(c, "/v1/images/edits", imageModel, requestModel, logEffectiveModel, responsesBody, c.PostForm("upscale_fit"), responseFormat, "image_edit", stream)
@@ -1607,6 +1608,7 @@ func (h *Handler) imagesEditsFromJSON(c *gin.Context, native bool) {
 		h.handleNativeImagesJSON(c, "/v1/images/edits", imageModel, requestModel, logEffectiveModel, rawBody)
 		return
 	}
+	images = normalizeImageEditInputImages(images, strings.TrimSpace(maskDataURL) != "")
 	tool := []byte(`{"type":"image_generation","action":"edit","model":""}`)
 	toolModel, defaultSize := normalizeImageToolModelForPrompt(imageModel, promptForRequest)
 	tool, _ = sjson.SetBytes(tool, "model", toolModel)

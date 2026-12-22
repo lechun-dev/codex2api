@@ -65,6 +65,20 @@ func prepareNativeImagesJSON(body []byte, sentModel string, edit bool) ([]byte, 
 				return nil, fmt.Errorf("native edits require images[].image_url; account-scoped file_id is not supported")
 			}
 		}
+		imageURLs := make([]string, len(images))
+		for i, ref := range images {
+			imageURLs[i] = strings.TrimSpace(ref.Get("image_url").String())
+		}
+		for i, normalizedURL := range normalizeImageEditInputImages(imageURLs, false) {
+			if normalizedURL == imageURLs[i] {
+				continue
+			}
+			updated, setErr := sjson.SetBytes(body, fmt.Sprintf("images.%d.image_url", i), normalizedURL)
+			if setErr != nil {
+				return nil, setErr
+			}
+			body = updated
+		}
 	}
 	var err error
 	if stream := fields["stream"]; stream.Exists() {

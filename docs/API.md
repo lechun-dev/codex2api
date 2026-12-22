@@ -490,6 +490,8 @@ Images 入口的 2.5/2.6 token 计费区分文本输入、图片输入与各自�
 
 **说明:** 支持 JSON `images[].image_url` 和 multipart `image` / `image[]` 上传。`mask.image_url` 或 multipart `mask` 可用于遮罩编辑（适用于 gpt-image 桥接模式）。
 
+data URL 参考图的任一边超过 2048px 时，网关会在转发上游前等比缩小（JPEG 保持 JPEG，其它格式转 PNG）；带 `mask` 的请求不缩放（遮罩需要和原图同尺寸）。
+
 **JSON 请求示例:**
 
 ```json

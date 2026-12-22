@@ -402,17 +402,17 @@ func (h *Handler) scheduleDeferredPromptGuardAudit(c *gin.Context, endpoint stri
 	envelopeMeta := evaluation.Envelope
 	envelopeMeta.Segments = nil
 	job := promptGuardShadowAuditJob{
-		handler:        h,
-		audit:          audit,
-		auditContext:   h.capturePromptFilterAuditContext(c),
-		envelope:       envelopeMeta,
-		currentChars:   evaluation.Verdict.ExtractedChars,
-		endpoint:       endpoint,
-		model:          model,
-		source:         source,
-		errorCode:      errorCode,
-		logMatches:     evaluation.Config.LogMatches,
-		queuedAt:       time.Now(),
+		handler:      h,
+		audit:        audit,
+		auditContext: h.capturePromptFilterAuditContext(c),
+		envelope:     envelopeMeta,
+		currentChars: evaluation.Verdict.ExtractedChars,
+		endpoint:     endpoint,
+		model:        model,
+		source:       source,
+		errorCode:    errorCode,
+		logMatches:   evaluation.Config.LogMatches,
+		queuedAt:     time.Now(),
 	}
 	if job.auditContext.recordScope == "full" {
 		job.currentPreview = promptfilter.RedactedPreview(evaluation.Verdict.TextPreview, 500)

@@ -26,7 +26,7 @@
 | `enabled` | `false` | 自动检测总开关 |
 | `channels` | Codex/Claude 开，Grok/Antigravity 关 | 按账号来源分别控制自动检测；省略字段保留旧行为 |
 | `gpt_model` / `claude_model` | `gpt-6-astra` / `claude-sonnet-4-6` | 各渠道检测模型，发送前验证账号能力 |
-| `grok_model` / `antigravity_model` | `grok-4.5` / `gemini-3.8-flash-medium` | 新增来源的检测模型，仍须属于该账号支持的模型目录 |
+| `grok_model` / `antigravity_model` | `grok-4.5` / `gemini-4-hydrogen-medium` | 新增来源的检测模型，仍须属于该账号支持的模型目录 |
 | `reasoning_effort` | `high` | GPT 推理强度；Claude 不发送此字段 |
 | `judge_mode` | `answer` | `answer`、`latency` 或 `both` |
 | `interval_seconds` / `retry_seconds` | 300 / 60 | 正常检测间隔及异常后重试间隔，范围 1–86400 |
@@ -37,6 +37,11 @@
 | `action` | `none` | `none`、`pause` 或 `switch_group` |
 | `degrade_threshold` / `recover_threshold` | 2 / 1 | 连续未通过及恢复阈值，范围 1–1000 |
 | `target_group_id` | 0 | 切组时必须指定与账号渠道相容的有效分组 |
+
+检测间隔按账号分别计算，从每次检测结束开始计时。默认每个正常账号每小时最多约
+12 次自动检测，账号较多时可能持续有任务在运行。并发上限只限制同时运行的任务数，
+不会限制每日用量。只需检测一次时，保持总开关关闭，使用账号上的「立即检测」。
+重复保存相同的账号检测开关会保留原定时间，实际从关闭切换到开启时可立即参与调度。
 
 “自动检测来源”提供 GPT/Codex、Claude、Grok、Antigravity 四个独立开关。
 以账号的来源识别，不按所调用模型的名字识别：Antigravity 内的 Claude 模型仍属于
@@ -95,7 +100,9 @@ Grok、Antigravity 默认关闭，避免升级后意外产生新的上游用量�
   策略后，已有切组仍可按恢复阈值还原。
 - 手动修改账号调度开关取消旧动作归属并重置连续计数。手动修改分组取消旧分组
   还原资格；包括写入相同值及批量操作。独立的检测暂停不因仅修改分组而解除。
-- 运行期间配置或人工状态改变，旧任务可保留历史，但不能用旧配置覆盖新状态。
+- 运行期间修改配置、调整账号调度或更换凭据，旧结果只保留历史，不影响评分、题目顺序或处置。
+  旧自动任务结束或执行租约到期时，仍参与检测的账号会保留已安排的未来检测时间。
+  如果没有未来计划，则按当前策略重新计时，防止下一次扫描立即重复检测。
 
 ## 限流与额度耗尽
 

@@ -33,6 +33,11 @@ func (db *DB) ensureAPIKeyWeeklyResetMySQL(ctx context.Context) error {
  api_key_id BIGINT NOT NULL, usage_log_id BIGINT NOT NULL, request_id VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
  exempted_cost DOUBLE NOT NULL DEFAULT 0, PRIMARY KEY(api_key_id,usage_log_id),
  INDEX idx_api_key_weekly_reset_request(api_key_id,request_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+		`CREATE TABLE IF NOT EXISTS usage_cleanup_quota (
+ id BIGINT NOT NULL PRIMARY KEY, api_key_id BIGINT NOT NULL, account_id BIGINT NULL,
+ created_at DATETIME(6) NOT NULL, total_tokens BIGINT NULL, user_billed DOUBLE NULL, status_code INT NULL,
+ INDEX idx_cleanup_quota_time(api_key_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 	} {
 		if _, err := db.conn.ExecContext(ctx, stmt); err != nil {
 			return err

@@ -11,12 +11,14 @@ import (
 	"log"
 	"net/http"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/codex2api/proxy/internal/jsonbody"
+	"github.com/google/uuid"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -353,50 +355,79 @@ func hasResponsesImageGenerationTool(body map[string]any) bool {
 	return false
 }
 
-// isImageGenNamespaceTool 识别 namespace 形式的生图工具声明：
-// { "type": "namespace", "name": "image_gen", ... }。Codex 的 /image 技能用
-// 这种形式声明生图能力，而非扁平的 { "type": "image_generation" }。
-func isImageGenNamespaceTool(tool map[string]any) bool {
-	return strings.TrimSpace(firstNonEmptyAnyString(tool["type"])) == "namespace" &&
-		strings.TrimSpace(firstNonEmptyAnyString(tool["name"])) == "image_gen"
-}
-
-// hasResponsesImageGenNamespaceTool 检测客户端是否自带 namespace 生图声明，
-// 覆盖两个位置：顶层 tools[]，以及 input[] 里 type=additional_tools 项内嵌的
-// 工具列表（Responses Lite 格式）。带这种声明的客户端已有自己的生图链路，
-// 不应再叠加注入 hosted image_generation 工具和桥接 instructions——桥接文案
-// 假设 image_gen namespace 缺席，在其在场时注入语义恰好相反。
-func hasResponsesImageGenNamespaceTool(body map[string]any) bool {
-	if tools, ok := body["tools"].([]any); ok {
-		for _, rawTool := range tools {
-			if toolMap, ok := rawTool.(map[string]any); ok && isImageGenNamespaceTool(toolMap) {
-				return true
-			}
-		}
-	}
-	input, ok := body["input"].([]any)
-	if !ok {
-		return false
-	}
-	for _, rawItem := range input {
-		item, ok := rawItem.(map[string]any)
-		if !ok {
-			continue
-		}
-		if strings.TrimSpace(firstNonEmptyAnyString(item["type"])) != "additional_tools" {
-			continue
-		}
-		tools, ok := item["tools"].([]any)
-		if !ok {
-			continue
-		}
-		for _, rawTool := range tools {
-			if toolMap, ok := rawTool.(map[string]any); ok && isImageGenNamespaceTool(toolMap) {
-				return true
-			}
-		}
+// 客户端可能使用 namespace，也可能把同一个工具展平成完整函数名。
+func isClientImageTool(tool map[string]any) bool {
+	kind, _ := tool["type"].(string)
+	name, _ := tool["name"].(string)
+	switch strings.TrimSpace(kind) {
+	case "namespace":
+		return strings.TrimSpace(name) == "image_gen"
+	case "function":
+		return strings.TrimSpace(name) == "image_gen.imagegen"
 	}
 	return false
+}
+
+// normalizeResponsesImageTools 只遍历工具声明，不改写历史调用和消息内容。
+// 返回已有生图工具时，调用方无需再注入 hosted 工具。
+func normalizeResponsesImageTools(body map[string]any) bool {
+	var client, hosted bool
+	isHosted := func(tool map[string]any) bool {
+		return firstNonEmptyAnyString(tool["type"]) == "image_generation"
+	}
+	scan := func(carrier map[string]any) {
+		tools, _ := carrier["tools"].([]any)
+		for _, raw := range tools {
+			tool, _ := raw.(map[string]any)
+			client = client || isClientImageTool(tool)
+			hosted = hosted || isHosted(tool)
+		}
+	}
+	scan(body)
+	input, _ := body["input"].([]any)
+	for _, raw := range input {
+		item, _ := raw.(map[string]any)
+		if firstNonEmptyAnyString(item["type"]) == "additional_tools" {
+			scan(item)
+		}
+	}
+	if !client || !hosted {
+		return client || hosted
+	}
+
+	// 默认保留桌面端的生图链路。显式选择 hosted 时保留它及其参数。
+	preferHosted := hasResponsesImageGenerationToolChoice(body)
+	strip := func(raw any) bool {
+		tool, _ := raw.(map[string]any)
+		if preferHosted {
+			return isClientImageTool(tool)
+		}
+		return isHosted(tool)
+	}
+	filter := func(carrier map[string]any) bool {
+		tools, _ := carrier["tools"].([]any)
+		kept := slices.DeleteFunc(tools, strip)
+		if len(kept) == len(tools) {
+			return false
+		}
+		carrier["tools"] = kept
+		return len(kept) == 0
+	}
+	if filter(body) {
+		delete(body, "tools")
+	}
+	if len(input) > 0 {
+		body["input"] = slices.DeleteFunc(input, func(raw any) bool {
+			item, _ := raw.(map[string]any)
+			return firstNonEmptyAnyString(item["type"]) == "additional_tools" && filter(item)
+		})
+	}
+	if !preferHosted {
+		if text, ok := body["instructions"].(string); ok && strings.Contains(text, codexImageGenerationBridgeMarker) {
+			body["instructions"] = removeCodexImageGenerationBridgeText(text)
+		}
+	}
+	return true
 }
 
 func responsesImageGenerationToolChoice(body map[string]any) string {
@@ -790,15 +821,18 @@ func responsesModelRejectsHostedImageTool(body map[string]any) bool {
 }
 
 func shouldAutoInjectResponsesImageGenerationTool(body map[string]any) bool {
-	if len(body) == 0 || hasResponsesImageGenerationTool(body) {
+	if len(body) == 0 {
 		return false
 	}
-	// 客户端自带 namespace 生图声明时不叠加注入(见 hasResponsesImageGenNamespaceTool)。
-	if hasResponsesImageGenNamespaceTool(body) {
-		return false
+	// A client video request uses the declared tool set exclusively. Never
+	// inject a hosted image tool or image-generation instructions into it.
+	if tools, ok := body["tools"].([]any); ok && len(tools) == 1 {
+		if t, ok := tools[0].(map[string]any); ok && t["type"] == "video_read" {
+			return false
+		}
 	}
 	// 不为拒绝 hosted 图片工具的模型自动注入默认图片工具及桥接 instructions；
-	// 用户显式自带的图片工具仍由上面 hasResponsesImageGenerationTool 分支保留。
+	// 调用方已经检查过现有的图片工具声明。
 	if responsesModelRejectsHostedImageTool(body) {
 		return false
 	}
@@ -816,11 +850,7 @@ func shouldAutoInjectResponsesImageGenerationTool(body map[string]any) bool {
 }
 
 func shouldInjectOpenAIResponsesImageGenerationTool(body map[string]any) bool {
-	if len(body) == 0 || hasResponsesImageGenerationTool(body) {
-		return false
-	}
-	// 与 ChatGPT 路径一致:namespace 生图声明在场时不叠加注入。
-	if hasResponsesImageGenNamespaceTool(body) {
+	if len(body) == 0 {
 		return false
 	}
 	if hasResponsesImageGenerationToolChoice(body) {
@@ -1405,6 +1435,48 @@ func isResponsesMessageInputItem(item map[string]any) bool {
 	}
 }
 
+// Tool declarations and references can span turns. Preserve only Codex's
+// typed tool IDs until the actual upstream transport is selected.
+func codexAdditionalToolsID(kind, id string) bool {
+	if (kind != "additional_tools" && kind != "item_reference") || !strings.HasPrefix(id, "at_") || (len(id) != 39 && len(id) != 35) {
+		return false
+	}
+	return uuid.Validate(id[3:]) == nil
+}
+
+func compactHTTPToolIDs(body []byte) []byte {
+	if !bytes.Contains(body, []byte("at_")) || PreserveCodexOfficialRequestFields(body) {
+		return body
+	}
+	input := gjson.GetBytes(body, "input")
+	if !input.IsArray() {
+		return body
+	}
+	var items []json.RawMessage
+	for i, item := range input.Array() {
+		id := item.Get("id").String()
+		if len(id) != 39 || !codexAdditionalToolsID(item.Get("type").String(), id) {
+			continue
+		}
+		if items == nil {
+			if err := json.Unmarshal([]byte(input.Raw), &items); err != nil {
+				return body
+			}
+		}
+		updated, err := sjson.SetBytes(items[i], "id", strings.ReplaceAll(id, "-", ""))
+		if err != nil {
+			return body
+		}
+		items[i] = updated
+	}
+	if items != nil {
+		if out, err := sjson.SetBytes(body, "input", items); err == nil {
+			return out
+		}
+	}
+	return body
+}
+
 func normalizeResponsesInputItemIDs(body map[string]any) bool {
 	if preserveCodexOfficialInputFields(body) {
 		return false
@@ -1420,7 +1492,12 @@ func normalizeResponsesInputItemIDs(body map[string]any) bool {
 		if !ok {
 			continue
 		}
-		if _, exists := itemMap["id"]; exists {
+		if id, exists := itemMap["id"]; exists {
+			kind, _ := itemMap["type"].(string)
+			value, _ := id.(string)
+			if codexAdditionalToolsID(kind, value) {
+				continue
+			}
 			delete(itemMap, "id")
 			modified = true
 		}
@@ -1455,6 +1532,32 @@ func stripResponsesInputInternalMetadata(body map[string]any) bool {
 		}
 	}
 	return modified
+}
+
+// responsesPromptCacheBreakpointField 是公开 Responses API 的显式缓存断点提示，
+// ChatGPT 后端对所有模型都回 400，缓存只由 prompt_cache_key 决定。
+const responsesPromptCacheBreakpointField = "prompt_cache_breakpoint"
+
+// stripResponsesPromptCacheBreakpoints 删除 input[] 项及其 content/output 分片上的
+// 缓存断点。只看这几层的字段名，不碰文本或工具参数里恰好同名的用户内容；顶层字段
+// 由不支持字段列表统一删除。中转账号不经过此处，断点会原样保留。
+func stripResponsesPromptCacheBreakpoints(body map[string]any) {
+	inputItems, _ := body["input"].([]any)
+	for _, raw := range inputItems {
+		item, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		delete(item, responsesPromptCacheBreakpointField)
+		for _, field := range []string{"content", "output"} {
+			parts, _ := item[field].([]any)
+			for _, rawPart := range parts {
+				if part, ok := rawPart.(map[string]any); ok {
+					delete(part, responsesPromptCacheBreakpointField)
+				}
+			}
+		}
+	}
 }
 
 func normalizeResponsesContentPartTypes(body map[string]any) bool {
@@ -2618,6 +2721,10 @@ func ensureCodexReasoningInclude(body map[string]any) {
 	if _, ok := body["reasoning"]; !ok {
 		return
 	}
+	ensureEncryptedReasoningInclude(body)
+}
+
+func ensureEncryptedReasoningInclude(body map[string]any) {
 	if _, ok := body["include"]; !ok {
 		body["include"] = []string{codexReasoningEncryptedContentInclude}
 		return
@@ -2740,7 +2847,8 @@ func prepareResponsesBodyWithOptions(rawBody []byte, opts responsesBodyPrepareOp
 	// Official clients supply their own tool declarations. Avoid inventing a
 	// default image tool and its bridge instructions for the preserved shape.
 	// Explicit tools still receive the normal schema and transport handling.
-	if !preserveCodexOfficialInputFields(body) && shouldAutoInjectResponsesImageGenerationTool(body) {
+	hasImageTool := normalizeResponsesImageTools(body)
+	if !hasImageTool && !preserveCodexOfficialInputFields(body) && shouldAutoInjectResponsesImageGenerationTool(body) {
 		ensureResponsesImageGenerationTool(body)
 	}
 	moveTopLevelResponsesImageOptions(body)
@@ -2776,6 +2884,7 @@ func prepareResponsesBodyWithOptions(rawBody []byte, opts responsesBodyPrepareOp
 	sanitizeMalformedResponsesFunctionCalls(body)
 	normalizeResponsesInputItemIDs(body)
 	stripResponsesInputInternalMetadata(body)
+	stripResponsesPromptCacheBreakpoints(body)
 	dropBareReasoningInputItems(body)
 	// 6c. 修复工具调用/输出的 call_id 配对（issue #414）。
 	// previous_response_id 保留给上游的原生续链场景跳过：历史存于上游服务端，
@@ -2807,7 +2916,8 @@ func prepareResponsesBodyWithOptions(rawBody []byte, opts responsesBodyPrepareOp
 		"logit_bias", "response_format", "serviceTier", "metadata",
 		"stream_options", "reasoning_effort", "truncation", "context_management",
 		"disable_response_storage", "verbosity",
-		"prompt_cache_retention", "safety_identifier", "type",
+		"prompt_cache_retention", "prompt_cache_options", responsesPromptCacheBreakpointField,
+		"safety_identifier", "type",
 	} {
 		delete(body, field)
 	}
@@ -2888,7 +2998,7 @@ func prepareRelayResponsesBody(rawBody []byte, allowImageInjection bool) []byte 
 	if !isPersistentResponsesRequest(rawBody) {
 		repairResponsesToolOutputsMissingCallID(body)
 	}
-	if allowImageInjection && shouldInjectOpenAIResponsesImageGenerationTool(body) {
+	if allowImageInjection && !normalizeResponsesImageTools(body) && shouldInjectOpenAIResponsesImageGenerationTool(body) {
 		ensureResponsesImageGenerationTool(body)
 	}
 	moveTopLevelResponsesImageOptions(body)

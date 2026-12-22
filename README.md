@@ -321,7 +321,7 @@ For deep architectural internals, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.m
 
 ## Public API
 
-[GPT-6.3 Astra](docs/API.md#gpt-63-astra) supports pinned snapshots, fixed reasoning levels, persistent reasoning and audio input. See the [pricing rules](docs/CONFIGURATION.md#gpt-63-astra-计费) for the long-context threshold and Codex subscription policy. See [background responses](docs/API.md#responses-后台任务) for opt-in HTTP job creation, retrieval, stream resumption and cancellation.
+[GPT-6.3 Astra](docs/API.md#gpt-63-astra) supports pinned snapshots, fixed reasoning levels, persistent reasoning and audio input. [Client-side video reads](docs/API.md#客户端视频理解) let Codex OAuth clients supply sampled frames from a local video. See the [pricing rules](docs/CONFIGURATION.md#gpt-63-astra-计费) for the long-context threshold and Codex subscription policy. See [background responses](docs/API.md#responses-后台任务) for opt-in HTTP job creation, retrieval, stream resumption and cancellation.
 
 All public endpoints are available under `/v1/*` and also as prefixless routes (for clients whose `base_url` already omits `/v1`). Codex native passthrough is also exposed under `/backend-api/codex/*`.
 
@@ -385,7 +385,7 @@ Visit `/admin/` for the built-in management dashboard, plus standalone API-key-s
 | --- | --- | --- |
 | **Dashboard** | `/admin/` | Overview KPIs, request & latency trends, token breakdown, model rankings |
 | **Accounts (Multi-Channel)** | `/admin/accounts` *(+ `/claude`, `/grok`, `/antigravity`, `/kiro`, `/opencode`)* | Import, OAuth sign-in, testing, batch operations, credit flags, scheduler state |
-| **API Keys** | `/admin/api-keys` | Key lifecycle, channel/model/group scoping, USD quotas, weekly model request budgets |
+| **API Keys** | `/admin/api-keys` | Key lifecycle, [client IP allowlists](docs/CONFIGURATION.md#api-key-来源-ip-白名单), channel/model/group scoping, USD quotas, weekly model request budgets |
 | **Proxies** | `/admin/proxies` | Managed proxy pool, sticky bindings, Resin egress status, connectivity checks |
 | **Image Studio** | `/admin/images/studio` | Text-to-image, image-to-image, prompt templates, async job history, server gallery |
 | **Intelligence & Quality Checks** | `/admin/intelligence-check` · `/admin/quality-test` | Automated degradation checks with auto-actions; side-by-side HTML/SVG pelican quality tests |

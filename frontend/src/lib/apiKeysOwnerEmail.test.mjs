@@ -29,7 +29,9 @@ test('API key create dialog submits owner_email', () => {
 test('API key edit drawer updates owner_email (empty string clears it)', () => {
   const source = read('pages/APIKeys.tsx')
   assert.match(source, /interface EditKeyFormState \{[\s\S]*?ownerEmail: string/, 'EditKeyFormState 缺少 ownerEmail')
-  assert.match(source, /owner_email: editForm\.ownerEmail\.trim\(\)/, '编辑 payload 缺少 owner_email')
+  // 上游 v3.3.1 起编辑改为按字段 diff 组装 patch（avoid overwriting concurrent edits），owner_email 也走 patch。
+  assert.match(source, /patch\.owner_email\s*=\s*editForm\.ownerEmail\.trim\(\)/, '编辑 payload 缺少 owner_email')
+  assert.match(source, /ownerEmail: before\.ownerEmail\.trim\(\) !== after\.ownerEmail\.trim\(\)/, 'changedKeyFields 缺少 ownerEmail diff')
   assert.match(source, /value=\{editForm\.ownerEmail\}/, '编辑抽屉缺少归属邮箱输入框')
   assert.match(source, /ownerEmail: keyRow\.owner_email \?\? ""/, '打开编辑时未回填 owner_email')
 })

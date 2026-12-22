@@ -2416,6 +2416,10 @@ export interface SystemSettings {
   codex_ws_hide_upstream_errors: boolean
   codex_ws_silent_retry_enabled: boolean
   codex_ws_silent_max_retries: number
+  codex_ws_fallback_enabled: boolean
+  codex_ws_fallback_respect_retry_after: boolean
+  codex_ws_fallback_session_on_426: boolean
+  codex_ws_fallback_cooldown_seconds: number
   codex_ws_size_router_enabled: boolean
   codex_ws_busy_acquire_max_wait_sec: number
   codex_ws_busy_overflow_enabled: boolean
@@ -3899,6 +3903,7 @@ export interface UsageLog {
   upstream_sent_ms?: number
   upstream_header_ms?: number
   upstream_first_token_ms?: number
+  requested_reasoning_effort?: string
   reasoning_effort: string
   inbound_endpoint: string
   upstream_endpoint: string
@@ -4160,6 +4165,8 @@ export interface APIKeyModelRequestUsage {
 }
 
 export interface APIKeyLimits {
+  /** Allowed client IPs and CIDRs. Omit to preserve on PATCH, send [] to clear. */
+  ip_allow?: string[]
   model_allow?: string[]
   model_deny?: string[]
   plan_allow?: string[]
@@ -4310,7 +4317,7 @@ export interface PublicAPIKeyUsageKey {
   reset_count: number
   last_reset_at?: ISODateString | null
   expires_at?: ISODateString | null
-  limits: APIKeyLimits
+  limits: Omit<APIKeyLimits, 'ip_allow'>
   status: 'active' | 'expired' | 'quota_exhausted'
   created_at: ISODateString
 }
@@ -4450,6 +4457,7 @@ export interface CreateAPIKeyResponse {
   quota_used: number
   expires_at?: ISODateString | null
   allowed_group_ids?: number[]
+  limits?: APIKeyLimits
 }
 
 // 2026-09-03 coder(lq): Preserve the one-time response shape used by API key rotation.
@@ -4517,6 +4525,58 @@ export interface ImageGenerationJob {
 
 export interface ImagePromptTemplatesResponse {
   templates: ImagePromptTemplate[]
+}
+
+/** A public GitHub repository the image studio pulls prompts from (issue #991). */
+export interface ImagePromptSource {
+  id: number
+  owner: string
+  repo: string
+  ref: string
+  path: string
+  name: string
+  url: string
+  enabled: boolean
+  syncing: boolean
+  last_commit_sha: string
+  last_status: '' | 'ok' | 'unchanged' | 'error'
+  last_error: string
+  last_warnings: string[]
+  last_synced_at?: ISODateString
+  item_count: number
+  files_scanned: number
+  files_matched: number
+  created_at: ISODateString
+  updated_at: ISODateString
+}
+
+export interface ImagePromptSourceItem {
+  id: number
+  source_id: number
+  title: string
+  prompt: string
+  tags: string[]
+  model: string
+  file_path: string
+  line: number
+  source_url: string
+  origin_url: string
+  image_url: string
+  created_at: ISODateString
+}
+
+export interface ImagePromptSourceSyncResult {
+  status: 'ok' | 'unchanged'
+  item_count: number
+  duplicates: number
+  warnings: string[]
+}
+
+export interface ImagePromptSourceItemsResponse {
+  items: ImagePromptSourceItem[]
+  total: number
+  page: number
+  page_size: number
 }
 
 export interface ImageJobResponse {

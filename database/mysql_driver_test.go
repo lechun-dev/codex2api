@@ -707,44 +707,15 @@ func TestUpdateSystemSettingsRewritesNewFieldsForMySQL56(t *testing.T) {
 			t.Fatalf("rewritten settings query missing %q: %s", fragment, capture.query)
 		}
 	}
-	if got := strings.Count(capture.query, "?"); got != 144 {
-		t.Fatalf("rewritten settings placeholder count = %d, want 144", got)
+	if got := strings.Count(capture.query, "?"); got != 146 {
+		t.Fatalf("rewritten settings placeholder count = %d, want 146", got)
 	}
-	if len(capture.args) != 144 {
-		t.Fatalf("rewritten settings argument count = %d, want 144", len(capture.args))
+	if len(capture.args) != 146 {
+		t.Fatalf("rewritten settings argument count = %d, want 146", len(capture.args))
 	}
 	wantTail := []interface{}{
-		settings.GithubToken,
-		settings.GithubProxyURL,
-		settings.CodexOverloadPauseEnabled,
-		int64(settings.CodexOverloadThresholdPercent),
-		int64(settings.CodexOverloadPauseMinutes),
-		int64(settings.CodexOverloadWindowMinutes),
-		settings.SessionSlotBufferEnabled,
-		int64(NormalizeSessionSlotBufferSeconds(settings.SessionSlotBufferSeconds)),
-		settings.AutoActivate5hWindowEnabled,
-		settings.SchedulerEngine,
-		settings.CodexRequestCompression,
-		settings.CodexImagesMainModel,
-		settings.CodexTelemetryEnabled,
-		false,
-		"auto",
-		settings.CodexOAuthKeepaliveEnabled,
-		settings.CodexTelemetryTimingDebug,
-		settings.AutoResetCreditsOnExhaustionEnabled,
-		int64(settings.CodexWSDownstreamKeepaliveSlots),
-		"[]",
-		settings.ClaudeOAuthKeepaliveEnabled,
-		nil,
-		"",
-		settings.CodexImagesNativeEnabled,
-		settings.DisableChatCompletions,
-		settings.AutoResetCredits5hExhaustionEnabled,
-		"",
-		nil,
-		settings.PreservePromptFilterCustomPatterns,
-		settings.PreservePromptFilterReviewAPIKey,
-		nil, "", "", nil,
+		"gpt-5.6-luna", true, false, "auto", true, true, false, int64(17), "[]", false, nil, "",
+		false, false, false, "", nil, "", false, false, nil, "", "", nil, "",
 	}
 	for i, want := range wantTail {
 		got := capture.args[len(capture.args)-len(wantTail)+i].Value

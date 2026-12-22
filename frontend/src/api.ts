@@ -83,6 +83,9 @@ import type {
   ImageJobsResponse,
   ImagePromptTemplatePayload,
   ImagePromptTemplatesResponse,
+  ImagePromptSource,
+  ImagePromptSourceItemsResponse,
+  ImagePromptSourceSyncResult,
   InviteResponse,
   InviteRecipientsCheckResponse,
   InviteEligibilityResponse,
@@ -1563,6 +1566,31 @@ export const api = {
     request<{ template: ImagePromptTemplate }>(`/image-prompts/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
   deleteImagePromptTemplate: (id: number) =>
     request<MessageResponse>(`/image-prompts/${id}`, { method: 'DELETE' }),
+  getImagePromptSources: () =>
+    request<{ sources: ImagePromptSource[] }>('/image-prompt-sources'),
+  createImagePromptSources: (urls: string) =>
+    request<{ created: ImagePromptSource[]; errors: { url: string; error: string }[] }>('/image-prompt-sources', {
+      method: 'POST',
+      body: JSON.stringify({ urls }),
+    }),
+  updateImagePromptSource: (id: number, data: { ref?: string; path?: string; name?: string; enabled?: boolean }) =>
+    request<{ source: ImagePromptSource }>(`/image-prompt-sources/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
+  deleteImagePromptSource: (id: number) =>
+    request<MessageResponse>(`/image-prompt-sources/${id}`, { method: 'DELETE' }),
+  syncImagePromptSource: (id: number, force = false) =>
+    request<{ source: ImagePromptSource; result: ImagePromptSourceSyncResult }>(
+      `/image-prompt-sources/${id}/sync${force ? '?force=1' : ''}`,
+      { method: 'POST' },
+    ),
+  getImagePromptSourceItems: (params: { sourceId?: number; q?: string; page?: number; pageSize?: number } = {}) => {
+    const sp = new URLSearchParams()
+    if (params.sourceId) sp.set('source_id', String(params.sourceId))
+    if (params.q) sp.set('q', params.q)
+    if (params.page) sp.set('page', String(params.page))
+    if (params.pageSize) sp.set('page_size', String(params.pageSize))
+    const query = sp.toString()
+    return request<ImagePromptSourceItemsResponse>(`/image-prompt-source-items${query ? `?${query}` : ''}`)
+  },
   createImageJob: (data: CreateImageJobPayload) =>
     request<ImageJobResponse>('/images/jobs', { method: 'POST', body: JSON.stringify(data) }),
   createImageEditJob: (data: CreateImageJobPayload) =>
@@ -1597,6 +1625,13 @@ export const api = {
   },
   deleteImageAsset: (id: number) =>
     request<MessageResponse>(`/images/assets/${id}`, { method: 'DELETE' }),
+  previewUsageCleanup: (params: UsageLogQueryParams) =>
+    request<{ count: number; fingerprint: string }>(`/usage/logs/cleanup-preview?${buildUsageLogSearchParams(params)}`),
+  cleanupUsageLogs: (params: UsageLogQueryParams, fingerprint: string) =>
+    request<{ deleted: number }>(`/usage/logs/cleanup?${buildUsageLogSearchParams(params)}`, {
+      method: 'POST',
+      body: JSON.stringify({ fingerprint }),
+    }),
   clearUsageLogs: () =>
     request<MessageResponse>('/usage/logs', { method: 'DELETE' }),
   getSetupHints: () => request<SetupHintsResponse>('/setup-hints'),
@@ -1817,6 +1852,15 @@ export const api = {
     request<{ candidate: import('./types').PromptIntelligenceCandidate; added: number; updated: number }>(`/prompt-filter/intelligence/candidates/${id}/publish`, { method: 'POST' }),
   dismissPromptIntelligenceCandidate: (id: number) =>
     request<import('./types').PromptIntelligenceCandidate>(`/prompt-filter/intelligence/candidates/${id}/dismiss`, { method: 'POST' }),
+  getModelObservations: () => request<Record<string, {
+    context_window?: number
+    max_context_window?: number
+    max_output_tokens?: number
+    image_input?: boolean
+    supported_reasoning_levels?: { effort: string }[]
+    accounts: number
+    observed_at: string
+  }>>('/models/observations'),
   getModels: () => request<ModelsResponse>('/models'),
   getIntelligenceSettings: (signal?: AbortSignal) => request<IntelligenceSettings>('/intelligence-check/settings', { signal }),
   saveIntelligenceSettings: (body: IntelligenceSettings) => request<IntelligenceSettings>('/intelligence-check/settings', { method: 'PUT', body: JSON.stringify(body) }),

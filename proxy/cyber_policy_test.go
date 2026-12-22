@@ -149,7 +149,7 @@ func TestPromptPolicyIncidentProtocolMatrixKeepsExactUsageLinks(t *testing.T) {
 	store := auth.NewStore(nil, nil, &database.SystemSettings{
 		MaxConcurrency: 2, PromptFilterEnabled: true, PromptFilterMode: promptfilter.ModeBlock,
 		PromptFilterAdvancedConfig: `{"record_scope":"full"}`,
-		PromptFilterThreshold: 50, PromptFilterMaxTextLength: promptfilter.DefaultMaxTextLength,
+		PromptFilterThreshold:      50, PromptFilterMaxTextLength: promptfilter.DefaultMaxTextLength,
 		PromptFilterCustomPatterns: "[]", PromptFilterDisabledPatterns: "[]",
 	})
 	handler := NewHandler(store, db, nil, nil)
@@ -269,7 +269,7 @@ func TestPromptPolicyIncidentRedactsAndBoundsSeparatedFields(t *testing.T) {
 	store := auth.NewStore(nil, nil, &database.SystemSettings{
 		MaxConcurrency: 2, PromptFilterEnabled: true, PromptFilterMode: promptfilter.ModeBlock,
 		PromptFilterAdvancedConfig: `{"record_scope":"full"}`,
-		PromptFilterThreshold: 50, PromptFilterMaxTextLength: promptfilter.DefaultMaxTextLength,
+		PromptFilterThreshold:      50, PromptFilterMaxTextLength: promptfilter.DefaultMaxTextLength,
 		PromptFilterCustomPatterns: "[]", PromptFilterDisabledPatterns: "[]",
 	})
 	handler := NewHandler(store, db, nil, nil)

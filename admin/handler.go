@@ -1370,6 +1370,8 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 	api.GET("/usage/logs", h.GetUsageLogs)
 	api.GET("/usage/logs/error-summary", h.GetUsageLogsErrorSummary)
 	api.GET("/usage/chart-data", h.GetChartData)
+	api.GET("/usage/logs/cleanup-preview", h.PreviewUsageCleanup)
+	api.POST("/usage/logs/cleanup", h.CleanupUsageLogs)
 	api.DELETE("/usage/logs", h.ClearUsageLogs)
 	api.GET("/setup-hints", h.GetSetupHints)
 	api.GET("/keys", h.ListAPIKeys)
@@ -1474,6 +1476,7 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 	api.POST("/prompt-filter/intelligence/candidates/:id/publish", h.PublishPromptIntelligenceCandidate)
 	api.POST("/prompt-filter/intelligence/candidates/:id/dismiss", h.DismissPromptIntelligenceCandidate)
 	api.GET("/models", h.ListModels)
+	api.GET("/models/observations", h.ModelCatalogObservations)
 	api.POST("/models/sync", h.SyncModels)
 	api.POST("/models/refresh-all", h.RefreshAllModels)
 	api.POST("/codex-cli-version/sync", h.SyncCodexCLIVersion)
@@ -1487,6 +1490,12 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 	api.POST("/image-prompts", h.CreateImagePromptTemplate)
 	api.PATCH("/image-prompts/:id", h.UpdateImagePromptTemplate)
 	api.DELETE("/image-prompts/:id", h.DeleteImagePromptTemplate)
+	api.GET("/image-prompt-sources", h.ListImagePromptSources)
+	api.POST("/image-prompt-sources", h.CreateImagePromptSources)
+	api.PATCH("/image-prompt-sources/:id", h.UpdateImagePromptSource)
+	api.DELETE("/image-prompt-sources/:id", h.DeleteImagePromptSource)
+	api.POST("/image-prompt-sources/:id/sync", h.SyncImagePromptSource)
+	api.GET("/image-prompt-source-items", h.ListImagePromptSourceItems)
 	api.POST("/images/jobs", h.CreateImageGenerationJob)
 	api.POST("/images/edit-jobs", h.CreateImageEditJob)
 	api.GET("/images/jobs", h.ListImageGenerationJobs)
@@ -8901,6 +8910,10 @@ func (h *Handler) GetUsageLogs(c *gin.Context) {
 
 // ClearUsageLogs 清空所有使用日志
 func (h *Handler) ClearUsageLogs(c *gin.Context) {
+	if c.Request.URL.RawQuery != "" {
+		writeError(c, 400, "按条件清理请使用 /usage/logs/cleanup")
+		return
+	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
 	defer cancel()
 
@@ -8908,12 +8921,16 @@ func (h *Handler) ClearUsageLogs(c *gin.Context) {
 		writeInternalError(c, err)
 		return
 	}
+	h.invalidateClearedUsage(ctx)
+	writeMessage(c, http.StatusOK, "日志已清空")
+}
+
+func (h *Handler) invalidateClearedUsage(ctx context.Context) {
 	h.deleteRuntimeCache(ctx, adminUsageStatsCacheNamespace, "global")
 	h.displayStats.clear()
 	h.chartCacheMu.Lock()
 	h.chartCacheData = make(map[string]*chartCacheEntry)
 	h.chartCacheMu.Unlock()
-	writeMessage(c, http.StatusOK, "日志已清空")
 }
 
 // ==================== API Keys ====================
@@ -8922,7 +8939,7 @@ func (h *Handler) ClearUsageLogs(c *gin.Context) {
 // view=lite 只返回密钥行本身,跳过窗口费用与最近使用时间:这两项要聚合 usage_logs,
 // 而筛选下拉、横幅等场景用不到,慢盘 SQLite 上每次打开页面都白扫一遍。
 func (h *Handler) ListAPIKeys(c *gin.Context) {
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
 	defer cancel()
 
 	keys, err := h.db.ListAPIKeys(ctx)
@@ -8956,19 +8973,48 @@ func (h *Handler) ListAPIKeys(c *gin.Context) {
 		}
 	}
 
-	// 按需批量查询窗口用量
+	// 按需并行查询窗口用量和最近使用时间。
+	// 这些查询互不依赖。串行执行时，较慢的 7d/30d 聚合可能耗尽
+	// 请求上下文，导致最近使用时间被静默丢弃，页面错误显示“从未使用”。
 	var cost5h, cost7d, cost30d, costToday map[int64]float64
+	var lastUsedByID map[int64]time.Time
+	var usageWG sync.WaitGroup
+	startUsageQuery := func(name string, query func() error) {
+		usageWG.Add(1)
+		go func() {
+			defer usageWG.Done()
+			if err := query(); err != nil {
+				log.Printf("获取 API Key %s 失败: %v", name, err)
+			}
+		}()
+	}
 	if need5h {
-		cost5h, _ = h.db.GetAllAPIKeysWindowCost(ctx, 5*time.Hour)
+		startUsageQuery("5h 用量", func() error {
+			var err error
+			cost5h, err = h.db.GetAllAPIKeysWindowCost(ctx, 5*time.Hour)
+			return err
+		})
 	}
 	if need7d {
-		cost7d, _ = h.db.GetAllAPIKeysWindowCost(ctx, 7*24*time.Hour)
+		startUsageQuery("7d 用量", func() error {
+			var err error
+			cost7d, err = h.db.GetAllAPIKeysWindowCost(ctx, 7*24*time.Hour)
+			return err
+		})
 	}
 	if need30d {
-		cost30d, _ = h.db.GetAllAPIKeysWindowCost(ctx, 30*24*time.Hour)
+		startUsageQuery("30d 用量", func() error {
+			var err error
+			cost30d, err = h.db.GetAllAPIKeysWindowCost(ctx, 30*24*time.Hour)
+			return err
+		})
 	}
 	if needDaily {
-		costToday, _ = h.db.GetAllAPIKeysCostSince(ctx, database.StartOfDay(time.Now()))
+		startUsageQuery("今日用量", func() error {
+			var err error
+			costToday, err = h.db.GetAllAPIKeysCostSince(ctx, database.StartOfDay(time.Now()))
+			return err
+		})
 	}
 
 	// 2026-11-02 coder(lq): Last-use timestamps are optional display data; bound cold loads and coalesce simultaneous admin refreshes.
@@ -8980,6 +9026,7 @@ func (h *Handler) ListAPIKeys(c *gin.Context) {
 	} else if lastUsedStale {
 		lastUsedState = "stale"
 	}
+	usageWG.Wait()
 
 	// 转换为脱敏响应
 	maskedKeys := make([]*MaskedAPIKeyRow, 0, len(keys))
@@ -9018,15 +9065,15 @@ func (h *Handler) ListAPIKeys(c *gin.Context) {
 }
 
 type createKeyReq struct {
-	Name            string              `json:"name"`
-	OwnerEmail      string              `json:"owner_email"`
-	Key             string              `json:"key"`
-	QuotaLimit      *float64            `json:"quota_limit"`
-	Quota           *float64            `json:"quota"`
-	ExpiresAt       string              `json:"expires_at"`
-	ExpiresInDays   *int                `json:"expires_in_days"`
-	AllowedGroupIDs json.RawMessage     `json:"allowed_group_ids"`
-	Limits          *createAPIKeyLimits `json:"limits"`
+	Name            string            `json:"name"`
+	OwnerEmail      string            `json:"owner_email"`
+	Key             string            `json:"key"`
+	QuotaLimit      *float64          `json:"quota_limit"`
+	Quota           *float64          `json:"quota"`
+	ExpiresAt       string            `json:"expires_at"`
+	ExpiresInDays   *int              `json:"expires_in_days"`
+	AllowedGroupIDs json.RawMessage   `json:"allowed_group_ids"`
+	Limits          apiKeyLimitsInput `json:"limits"`
 }
 
 // normalizeAPIKeyOwnerEmail 校验并清理归属人邮箱；空字符串表示不设置/清空。
@@ -9060,9 +9107,10 @@ func generateKey() (string, error) {
 
 // CreateAPIKey 创建新 API 密钥（增强版，带输入验证）
 func (h *Handler) CreateAPIKey(c *gin.Context) {
-	var req createKeyReq
-	if err := c.ShouldBindJSON(&req); err != nil {
-		req.Name = ""
+	req, err := decodeAPIKeyMutation[createKeyReq](c.Request)
+	if err != nil {
+		writeError(c, http.StatusBadRequest, err.Error())
+		return
 	}
 
 	// 输入验证和清理
@@ -9146,7 +9194,12 @@ func (h *Handler) CreateAPIKey(c *gin.Context) {
 	}
 
 	limits := sanitizeAPIKeyLimits(req.Limits.withDefaults())
-	if req.Limits != nil {
+	if req.Limits.set {
+		limits.IPAllow, err = database.NormalizeAPIKeyIPAllow(limits.IPAllow)
+		if err != nil {
+			writeError(c, http.StatusBadRequest, err.Error())
+			return
+		}
 		limits.ModelRequestLimits, err = normalizeAdminAPIKeyModelRequestLimits(req.Limits.ModelRequestLimits, nil)
 		if err != nil {
 			writeError(c, http.StatusBadRequest, err.Error())
@@ -9210,20 +9263,21 @@ func (h *Handler) CreateAPIKey(c *gin.Context) {
 		QuotaUsed:       0,
 		ExpiresAt:       expiresAtResponse,
 		AllowedGroupIDs: dedupeInt64(allowedGroupIDs.Values),
+		Limits:          limits,
 	})
 }
 
 type updateAPIKeyReq struct {
-	Name            *string                `json:"name"`
-	OwnerEmail      *string                `json:"owner_email"`
-	QuotaLimit      json.RawMessage        `json:"quota_limit"`
-	Quota           json.RawMessage        `json:"quota"`
-	ResetQuota      *bool                  `json:"reset_quota"`
-	ExpiresAt       json.RawMessage        `json:"expires_at"`
-	ExpiresInDays   *int                   `json:"expires_in_days"`
-	AllowedGroupIDs json.RawMessage        `json:"allowed_group_ids"`
-	Limits          *database.APIKeyLimits `json:"limits"`
-	Enabled         *bool                  `json:"enabled"`
+	Name            *string           `json:"name"`
+	OwnerEmail      *string           `json:"owner_email"`
+	QuotaLimit      json.RawMessage   `json:"quota_limit"`
+	Quota           json.RawMessage   `json:"quota"`
+	ResetQuota      *bool             `json:"reset_quota"`
+	ExpiresAt       json.RawMessage   `json:"expires_at"`
+	ExpiresInDays   *int              `json:"expires_in_days"`
+	AllowedGroupIDs json.RawMessage   `json:"allowed_group_ids"`
+	Limits          apiKeyLimitsInput `json:"limits"`
+	Enabled         *bool             `json:"enabled"`
 }
 
 func (h *Handler) UpdateAPIKey(c *gin.Context) {
@@ -9232,11 +9286,9 @@ func (h *Handler) UpdateAPIKey(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, "无效 ID")
 		return
 	}
-	var req updateAPIKeyReq
-	decoder := json.NewDecoder(c.Request.Body)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&req); err != nil {
-		writeError(c, http.StatusBadRequest, "请求格式错误")
+	req, err := decodeAPIKeyMutation[updateAPIKeyReq](c.Request)
+	if err != nil {
+		writeError(c, http.StatusBadRequest, err.Error())
 		return
 	}
 	allowedGroupIDs, err := parseOptionalIntegerSliceField(req.AllowedGroupIDs, "allowed_group_ids")
@@ -9330,8 +9382,14 @@ func (h *Handler) UpdateAPIKey(c *gin.Context) {
 		update.Enabled = *req.Enabled
 		update.EnabledSet = true
 	}
-	if req.Limits != nil {
-		update.Limits = sanitizeAPIKeyLimits(*req.Limits)
+	if req.Limits.set {
+		update.IPAllowOnly = req.Limits.ipAllowOnly
+		update.Limits = sanitizeAPIKeyLimits(req.Limits.APIKeyLimits)
+		update.Limits.IPAllow, err = database.NormalizeAPIKeyIPAllow(update.Limits.IPAllow)
+		if err != nil {
+			writeError(c, http.StatusBadRequest, err.Error())
+			return
+		}
 		update.Limits.ModelRequestLimits, err = normalizeAdminAPIKeyModelRequestLimits(req.Limits.ModelRequestLimits, row.Limits.ModelRequestLimits)
 		if err != nil {
 			writeError(c, http.StatusBadRequest, err.Error())
@@ -9354,7 +9412,7 @@ func (h *Handler) UpdateAPIKey(c *gin.Context) {
 	if allowedGroupIDs.Set && h.store != nil {
 		h.store.SetAPIKeyAllowedGroups(id, allowedGroupValues)
 	}
-	if update.LimitsSet && h.store != nil {
+	if update.LimitsSet && !update.IPAllowOnly && h.store != nil {
 		h.store.SetAPIKeyNoAffinityGroups(id, update.Limits.NoAffinityGroupIDs)
 		h.store.SetAPIKeyAllowedPlans(id, update.Limits.PlanAllow)
 	}
@@ -9365,6 +9423,15 @@ func (h *Handler) UpdateAPIKey(c *gin.Context) {
 	savedLimits := row.Limits
 	if update.LimitsSet {
 		savedLimits = update.Limits
+		// 这两种更新由数据库持锁合并，返回实际保存的规则，避免带回旧快照。
+		if update.IPAllowOnly || update.Limits.IPAllow == nil {
+			current, err := h.db.GetAPIKeyByID(ctx, id)
+			if err != nil {
+				writeInternalError(c, err)
+				return
+			}
+			savedLimits = current.Limits
+		}
 	}
 	c.JSON(http.StatusOK, gin.H{"message": i18n.ForRequest(c.Request, "API Key 已更新"), "limits": savedLimits})
 }
@@ -9393,6 +9460,7 @@ func sanitizeAPIKeyLimits(in database.APIKeyLimits) database.APIKeyLimits {
 		return out
 	}
 	out := database.APIKeyLimits{
+		IPAllow:                in.IPAllow,
 		ModelAllow:             clean(in.ModelAllow),
 		ModelDeny:              clean(in.ModelDeny),
 		PlanAllow:              cleanPlanAllow(in.PlanAllow),
@@ -9522,7 +9590,7 @@ var knownAPIKeyPlanFilters = map[string]struct{}{
 	"claude": {}, "max": {}, "max-5x": {}, "max-20x": {},
 	"enterprise": {}, "business": {},
 	// Antigravity keys derived from Google tier ids (g1-ultra-tier → ultra,
-	// standard-tier → standard); free/pro/api are shared with the lists above.
+	// standard-tier → standard); free/plus/pro/api are shared with the lists above.
 	"ultra": {}, "standard": {},
 	// Kiro 账号按 auth.KiroPlanKey 从上游订阅标题归一后的标识匹配。
 	"kiro free": {}, "kiro pro": {}, "kiro pro+": {}, "kiro max": {}, "kiro power": {}, "kiro student": {},
@@ -9683,6 +9751,7 @@ func (h *Handler) DeleteAPIKey(c *gin.Context) {
 // ==================== Settings ====================
 
 type settingsResponse struct {
+	database.CodexWSFallbackSettings
 	database.PersistentSettings
 	SiteName                            string `json:"site_name"`
 	SiteLogo                            string `json:"site_logo"`
@@ -9950,6 +10019,10 @@ type updateSettingsReq struct {
 	CodexWSHideUpstreamErrors           *bool                            `json:"codex_ws_hide_upstream_errors"`
 	CodexWSSilentRetryEnabled           *bool                            `json:"codex_ws_silent_retry_enabled"`
 	CodexWSSilentMaxRetries             *int                             `json:"codex_ws_silent_max_retries"`
+	WSFallbackEnabled                   *bool                            `json:"codex_ws_fallback_enabled"`
+	WSFallbackCooldown                  *int                             `json:"codex_ws_fallback_cooldown_seconds"`
+	WSFallbackRetryAfter                *bool                            `json:"codex_ws_fallback_respect_retry_after"`
+	WSFallbackSession426                *bool                            `json:"codex_ws_fallback_session_on_426"`
 	CodexWSSizeRouterEnabled            *bool                            `json:"codex_ws_size_router_enabled"`
 	CodexWSBusyAcquireMaxWaitSec        *int                             `json:"codex_ws_busy_acquire_max_wait_sec"`
 	CodexWSBusyOverflowEnabled          *bool                            `json:"codex_ws_busy_overflow_enabled"`
@@ -10756,6 +10829,7 @@ func (h *Handler) GetSettings(c *gin.Context) {
 	modelCooldownSettings := h.store.GetModelCooldownSettings()
 	continuousRetryPolicy := h.store.GetContinuousRetryPolicy()
 	c.JSON(http.StatusOK, settingsResponse{
+		CodexWSFallbackSettings:             runtimeCfg.WSFallback,
 		PersistentSettings:                  runtimeCfg.PersistentSettings,
 		antigravityOAuthSettingsView:        currentAntigravityOAuthSettingsView(),
 		SiteName:                            branding.SiteName,
@@ -11377,6 +11451,36 @@ func (h *Handler) UpdateSettings(c *gin.Context) {
 	if settingsErr != nil {
 		writeError(c, http.StatusInternalServerError, "读取现有设置失败："+settingsErr.Error())
 		return
+	}
+	var wsFallbackJSON string
+	var wsFallback database.CodexWSFallbackSettings
+	if req.WSFallbackEnabled != nil || req.WSFallbackCooldown != nil || req.WSFallbackRetryAfter != nil || req.WSFallbackSession426 != nil {
+		wsFallback = database.DefaultCodexWSFallbackSettings()
+		if existingSettings != nil {
+			wsFallback = database.ParseCodexWSFallbackSettings(existingSettings.CodexWSFallbackJSON)
+		}
+		if v := req.WSFallbackEnabled; v != nil {
+			wsFallback.Enabled = *v
+		}
+		if v := req.WSFallbackCooldown; v != nil {
+			wsFallback.CooldownSeconds = *v
+		}
+		if v := req.WSFallbackRetryAfter; v != nil {
+			wsFallback.RespectRetryAfter = *v
+		}
+		if v := req.WSFallbackSession426; v != nil {
+			wsFallback.SessionOn426 = *v
+		}
+		if !wsFallback.Valid() {
+			writeError(c, http.StatusBadRequest, "WebSocket 降级冷却时间应为 1–86400 秒")
+			return
+		}
+		encoded, err := json.Marshal(wsFallback)
+		if err != nil {
+			writeError(c, http.StatusInternalServerError, "WebSocket 降级设置编码失败")
+			return
+		}
+		wsFallbackJSON = string(encoded)
 	}
 	persistentChanged := req.PersistentFirstTokenTimeoutSec != nil || req.PersistentSilenceExempt != nil || req.BackgroundResponsesEnabled != nil || req.ResponseBindingTTLHours != nil
 	persistent := database.DefaultPersistentSettings()
@@ -12546,6 +12650,7 @@ func (h *Handler) UpdateSettings(c *gin.Context) {
 	// 持久化保存到数据库
 	systemSettings := &database.SystemSettings{
 		PersistentSettingsJSON:              persistentJSON,
+		CodexWSFallbackJSON:                 wsFallbackJSON,
 		SiteName:                            siteName,
 		SiteLogo:                            siteLogo,
 		MaxConcurrency:                      maxConcurrencyToApply,
@@ -12698,6 +12803,10 @@ func (h *Handler) UpdateSettings(c *gin.Context) {
 	}
 	if err != nil {
 		log.Printf("无法持久化保存设置: %v", err)
+		if wsFallbackJSON != "" {
+			writeError(c, http.StatusInternalServerError, "WebSocket 降级设置保存失败")
+			return
+		}
 		if persistentChanged {
 			writeError(c, http.StatusInternalServerError, "保存持续模式设置失败，设置未生效")
 			return
@@ -12801,10 +12910,16 @@ func (h *Handler) UpdateSettings(c *gin.Context) {
 		}
 		runtimeCfg.CodexImagesMainModel = codexImagesMainModel
 		runtimeCfg.CodexImagesNativeEnabled = codexImagesNativeEnabled
+		if wsFallbackJSON != "" {
+			runtimeCfg.WSFallback = wsFallback
+		}
 		if persistentChanged {
 			runtimeCfg.PersistentSettings = persistent
 		}
 		proxy.UpdateRuntimeSettings(func(current proxy.RuntimeSettings) proxy.RuntimeSettings {
+			if wsFallbackJSON != "" {
+				current.WSFallback = wsFallback
+			}
 			if persistentChanged {
 				current.PersistentSettings = persistent
 			}
@@ -12962,6 +13077,7 @@ func (h *Handler) UpdateSettings(c *gin.Context) {
 	activePromptFilter := h.store.GetPromptFilterConfigSnapshot()
 
 	c.JSON(http.StatusOK, settingsResponse{
+		CodexWSFallbackSettings:             runtimeCfg.WSFallback,
 		PersistentSettings:                  runtimeCfg.PersistentSettings,
 		antigravityOAuthSettingsView:        currentAntigravityOAuthSettingsView(),
 		SiteName:                            siteName,
@@ -13827,8 +13943,8 @@ func (h *Handler) antigravityChannelModels() []string {
 	if len(models) == 0 {
 		collect(proxy.AntigravityPublishedModelIDs(auth.AntigravityDefaultModelIDs()))
 	}
-	// 无论是否有账号，逻辑模型（裸名如 gemini-3.8-flash）均需暴露给定价管理
-	collect(proxy.AntigravityLogicalModelIDs())
+	// 无论是否有账号，逻辑模型（裸名如 gemini-4-hydrogen）均需暴露给定价管理
+	collect(proxy.AntigravityLogicalModelIDs(models))
 	sort.Strings(models)
 	return models
 }
